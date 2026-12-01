@@ -2,7 +2,7 @@
 
 ## Lucide icons
 
-The SVG paths in `ui/icons.tsx` are taken from [Lucide](https://lucide.dev).
+The SVG paths in `ui/icons.tsx` and the tab icon built by `scripts/build-ui.ts` are taken from [Lucide](https://lucide.dev).
 
 ```
 ISC License

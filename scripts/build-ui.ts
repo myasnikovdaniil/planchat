@@ -24,6 +24,13 @@ writeFileSync(join(out, "app.js"), js);
 writeFileSync(join(out, "app.css"), readFileSync(join(root, "ui", "style.css"), "utf8"));
 // the prebuilt browser bundle of mermaid; the UI loads it on the first diagram
 writeFileSync(join(out, "mermaid.js"), readFileSync(join(root, "node_modules", "mermaid", "dist", "mermaid.min.js"), "utf8"));
+// the tab icon: Lucide's message-square (ISC, see THIRD_PARTY_NOTICES.md) on the
+// gradient of .brand .mark, inline so the page needs no extra route
+const favicon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6c63ff"/><stop offset="1" stop-color="#d9700f"/></linearGradient></defs>
+<rect width="32" height="32" rx="7" fill="url(#g)"/>
+<path transform="translate(5 5) scale(0.9167)" d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
 writeFileSync(
   join(out, "index.html"),
   `<!doctype html>
@@ -32,6 +39,7 @@ writeFileSync(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>planchat</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(favicon)}">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
