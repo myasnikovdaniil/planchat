@@ -11,21 +11,25 @@ planchat is a local daemon with a UI where a human comments on character ranges 
 
 Use the session name the user gave, otherwise `<repo>-<role>` (letters, digits, `.`, `_`, `-`; up to 64). The name is the address humans type as `@name`.
 
+If the user named the files to discuss, open them first:
+
+```bash
+planchat --session <name> open docs/plan.md docs/notes.md
+```
+
+Paths are absolute or relative to the current directory, and any file on this machine works. planchat finds the workspace that shows each file, or creates one at the file's git toplevel (else at its directory) when none does. Never run `planchat ws add` and never ask the user to add a directory. Open a file where it lies, worktrees included: never copy or move it elsewhere to show it, and never carry it back after edits. The page shows the file in place and follows your edits to it. If `open` refuses to create a workspace (the home directory, keys, a secret file, a path the workspace excludes), pass on what it said and do not work around it.
+
+The session then hears those files, and the browser opens on a page that lists them. stdout has `local <url>` and, when the daemon listens on a LAN address, `lan <url>`; stderr says whether the browser opened. The Codex sandbox may keep the browser from starting: then give the user the `local` link. Give the `lan` link when the user reads from another device ("on the local network", "from my phone", "в локалку"). Never build a link by hand and never put anything from `config.json` into it: the config holds a hash of the token, which the daemon rejects.
+
+Then attach:
+
 ```bash
 planchat attach codex --session <name>
 ```
 
-It reads this thread's id from `CODEX_THREAD_ID` and subscribes the session to the workspace whose root contains the current directory. The output says what it subscribed to. If it says `none`, run `planchat subscribe <workspace>`.
+It reads this thread's id from `CODEX_THREAD_ID`. A session that hears nothing yet is subscribed to the workspace whose root contains the current directory. The output says what it subscribed to. With no files named, run `planchat --session <name> open` after attaching: it opens the page of the current directory's workspace, and creates that workspace when the output said `none`.
 
-If the user named the files to discuss, subscribe to exactly those before attaching, with paths relative to the workspace root: `planchat --session <name> subscribe <ws> docs/plan.md docs/notes.md`. The session then hears only those files, and the link below lists only them in the UI.
-
-Then give the user the link:
-
-```bash
-planchat url [FILE]
-```
-
-It prints `local <url>` and, when the daemon listens on a LAN address, `lan <url>`, with the saved token already in the URL and the page narrowed to this session's files. Give the `lan` link when the user opens the page from another device ("on the local network", "from my phone", "в локалку"), the `local` one otherwise, and both when unsure. Never build the link by hand and never put anything from `config.json` into it: the config holds a hash of the token, which the daemon rejects. Do not start a second `planchat serve` or change the daemon's flags; if the user asks to switch the token off, tell them first that without it anyone who can reach the LAN address reads every workspace and posts comments that reach agent sessions.
+Do not start a second `planchat serve` or change the daemon's flags; if the user asks to switch the token off, tell them first that without it anyone who can reach the LAN address reads every workspace and posts comments that reach agent sessions.
 
 If it fails with "not reachable", tell the user to start `planchat serve` and stop here. `session name … is already connected` means another session holds the name: pick another.
 
@@ -71,6 +75,7 @@ After `attach`, every `planchat` command run from this Codex session acts as the
 | `planchat release THREAD` | hand back: the thread goes to its audience again |
 | `planchat resolve THREAD` | close a thread you claimed |
 | `planchat create FILE BODY --exact TEXT [--nth N]` | start a thread yourself, e.g. to ask the human something |
+| `planchat open [PATH…]` | show files in the browser and hear them; creates the workspace when none shows them |
 | `planchat subscribe [WS] [GLOB…]` | change which files you hear about; replaces the previous list for that workspace |
-| `planchat url [FILE]` | links to the UI page for the user |
+| `planchat url [FILE]` | links to the UI page, without opening the browser |
 | `planchat detach` | stop receiving events here |

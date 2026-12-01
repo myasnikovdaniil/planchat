@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // planchat: serve | events | mcp | thread operations | ws add | token add
 
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
@@ -29,6 +30,10 @@ session side
   planchat subscribe [WS] [GLOB]...              change what the session hears (default: workspace of cwd, **)
   planchat unsubscribe [WS]
   planchat sessions
+  planchat open [PATH]... [--mode source|rendered] [--no-browser] [--no-token]
+                                                 show files (or directories) in the browser: finds their workspace,
+                                                 creates one at the git toplevel when none shows them, makes the
+                                                 session hear them, opens the page and prints its links
   planchat url [FILE] [--ws W] [--mode source|rendered] [--no-token]
                                                  links to the UI: local, plus lan when the daemon listens on one;
                                                  with --session the page lists only that session's files
@@ -59,6 +64,49 @@ async function readBody(arg: string | undefined): Promise<string> {
   return await new Response(Bun.stdin.stream()).text();
 }
 
+interface Listen {
+  port: number;
+  lan: string | null;
+  auth: boolean;
+}
+
+/** Page links for one workspace: local, plus lan when the daemon listens on a LAN address. */
+function pageLinks(listen: Listen, q: { ws: string; file?: string; mode?: string; session?: string }, withToken: boolean): { local: string; lan: string | null } {
+  let token = "";
+  if (listen.auth && withToken) {
+    const t = readToken();
+    if (!t) die("the daemon wants a token and none is saved here: run planchat token add <name> --save");
+    token = t;
+  }
+  const hash = new URLSearchParams({ ws: q.ws });
+  if (q.file) hash.set("file", q.file);
+  if (q.mode) hash.set("mode", q.mode);
+  if (q.session) hash.set("session", q.session);
+  const page = (host: string) => `http://${host.includes(":") ? `[${host}]` : host}:${listen.port}/${token ? `?token=${encodeURIComponent(token)}` : ""}#${hash}`;
+  return { local: page("127.0.0.1"), lan: listen.lan && listen.lan !== "127.0.0.1" ? page(listen.lan) : null };
+}
+
+/** Start the desktop browser on a URL without waiting for it; the reason it could not, or null. */
+function launchBrowser(url: string): string | null {
+  const custom = process.env.PLANCHAT_BROWSER?.trim();
+  if (custom === "none") return "PLANCHAT_BROWSER=none";
+  let cmd: string[];
+  if (custom) cmd = [...custom.split(/\s+/), url];
+  else if (process.platform === "darwin") cmd = ["open", url];
+  else if (process.platform === "win32") cmd = ["cmd", "/c", "start", "", url];
+  else if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return "no graphical session here (DISPLAY and WAYLAND_DISPLAY are unset)";
+  else cmd = ["xdg-open", url];
+  if (!Bun.which(cmd[0])) return `${cmd[0]} is not in PATH`;
+  try {
+    // its own session: the browser outlives this command and the agent's shell
+    const child = spawn(cmd[0], cmd.slice(1), { detached: true, stdio: "ignore" });
+    child.on("error", () => undefined);
+    child.unref();
+    return null;
+  } catch (e) {
+    return `${cmd[0]}: ${e instanceof Error ? e.message : e}`;
+  }
+}
 
 async function main(argv: string[]) {
   const { values: v, positionals: pos } = parseArgs({
@@ -103,6 +151,8 @@ async function main(argv: string[]) {
       // url
       mode: { type: "string" },
       "no-token": { type: "boolean" },
+      // open
+      "no-browser": { type: "boolean" },
     },
   });
   if (v.version) return console.log(VERSION);
@@ -272,24 +322,60 @@ async function main(argv: string[]) {
       return print(r, () => `${(r as any).name}: ${((r as any).subscriptions ?? []).map((x: any) => `${x.ws}:${x.globs.join(",")}`).join(" ") || "no subscriptions"}`);
     }
 
+    case "open": {
+      if (v.mode !== undefined && v.mode !== "source" && v.mode !== "rendered") die("--mode is source or rendered");
+      const c = client();
+      const paths = (pos.length > 1 ? pos.slice(1) : [process.cwd()]).map((p) => resolve(p));
+      const r = await c.open(paths);
+      const me = await c.me();
+      const listen: Listen = me.listen ?? { port: Number(new URL(c.url).port || 7717), lan: null, auth: true };
+      for (const o of r.opened) if (o.created) process.stderr.write(`planchat: new workspace ${o.ws} → ${o.root}\n`);
+      if (!r.session && agentFromEnv()) {
+        process.stderr.write("planchat: this agent session is not connected, so it hears nothing from these files; pass --session NAME\n");
+      }
+      // one page per workspace, on the first file opened there
+      const pages = new Map<string, { ws: string; file: string | null; local: string; lan: string | null }>();
+      for (const o of r.opened) {
+        if (pages.has(o.ws)) continue;
+        const links = pageLinks(listen, { ws: o.ws, file: o.file ?? undefined, mode: v.mode, session: r.session ?? undefined }, !v["no-token"]);
+        pages.set(o.ws, { ws: o.ws, file: o.file, ...links });
+      }
+      const browser: string[] = [];
+      if (!v["no-browser"]) {
+        for (const pg of pages.values()) {
+          const why = launchBrowser(pg.local);
+          if (why) {
+            browser.push(`not opened: ${why}`);
+            break;
+          }
+          browser.push(`opened ${pg.local.replace(/\?token=[^#]*/, "")}`);
+        }
+      }
+      for (const b of browser) process.stderr.write(`planchat: ${b}\n`);
+      const out = { session: r.session, opened: r.opened, pages: [...pages.values()], browser };
+      return print(out, () =>
+        [...pages.values()].flatMap((pg) => [`local\t${pg.local}`, ...(pg.lan ? [`lan\t${pg.lan}`] : [])]).join("\n"),
+      );
+    }
+
     case "url": {
       const c = client();
       const me = await c.me();
       // address, port and auth as the running daemon sees them, not as the config file says
-      const listen: { port: number; lan: string | null; auth: boolean } = me.listen ?? { port: Number(new URL(c.url).port || 7717), lan: null, auth: true };
+      const listen: Listen = me.listen ?? { port: Number(new URL(c.url).port || 7717), lan: null, auth: true };
       const spaces: { name: string; root: string }[] = me.workspaces;
       const fileArg = pos[1];
       const abs = resolve(fileArg ?? process.cwd());
       const inside = (root: string, p: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
       const w = v.ws ? spaces.find((x) => x.name === v.ws) : spaces.filter((x) => inside(x.root, abs)).sort((a, b) => b.root.length - a.root.length)[0];
       if (v.ws && !w) die(`no workspace ${v.ws}; see planchat ws list`);
-      if (!w) die(fileArg ? `${abs} is in no workspace; see planchat ws list` : "the current directory is in no workspace: pass --ws W or a FILE");
+      if (!w) die(fileArg ? `${abs} is in no workspace; planchat open ${fileArg} creates one` : "the current directory is in no workspace: pass --ws W or a FILE, or run planchat open");
       let rel: string | undefined;
       if (fileArg) {
         if (abs === w.root || !inside(w.root, abs)) die(`${abs} is not a file inside workspace ${w.name} (${w.root})`);
         rel = relative(w.root, abs).split(sep).join("/");
         const listed = await c.request<{ files: string[] }>("GET", `/api/files?${new URLSearchParams({ ws: w.name })}`);
-        if (!listed.files.includes(rel)) die(`${rel} is not shown in workspace ${w.name}: it is missing, gitignored, excluded or binary`);
+        if (!listed.files.includes(rel)) die(`${rel} is not shown in workspace ${w.name}: it is missing, gitignored, excluded or binary; planchat open ${fileArg} finds or creates a workspace that shows it`);
       }
       if (v.mode !== undefined && v.mode !== "source" && v.mode !== "rendered") die("--mode is source or rendered");
       // --session, or the session this agent shell is connected as (planchat events / attach codex)
@@ -298,20 +384,9 @@ async function main(argv: string[]) {
         const sub = (await c.sessions()).find((s) => s.name === scoped)?.subscriptions?.find((x: any) => x.ws === w.name);
         if (!sub) process.stderr.write(`planchat: session ${scoped} is not subscribed to ${w.name}, so the page lists no files; run planchat --session ${scoped} subscribe ${w.name} ${rel ?? "GLOB"}\n`);
       }
-      let token = "";
-      if (listen.auth && !v["no-token"]) {
-        const t = readToken();
-        if (!t) die("the daemon wants a token and none is saved here: run planchat token add <name> --save");
-        token = t;
-      }
-      const hash = new URLSearchParams({ ws: w.name });
-      if (rel) hash.set("file", rel);
-      if (v.mode) hash.set("mode", v.mode);
-      if (scoped) hash.set("session", scoped);
-      const page = (host: string) => `http://${host.includes(":") ? `[${host}]` : host}:${listen.port}/${token ? `?token=${encodeURIComponent(token)}` : ""}#${hash}`;
+      const links = pageLinks(listen, { ws: w.name, file: rel, mode: v.mode, session: scoped }, !v["no-token"]);
       const out = {
-        local: page("127.0.0.1"),
-        lan: listen.lan && listen.lan !== "127.0.0.1" ? page(listen.lan) : null,
+        ...links,
         ws: w.name,
         file: rel ?? null,
         session: scoped ?? null,

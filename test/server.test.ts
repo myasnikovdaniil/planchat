@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
 import { defaultConfig, type Config } from "../src/config.ts";
 import { PlanchatClient, streamEvents } from "../src/client.ts";
 import { isLoopback, PlanchatServer } from "../src/server.ts";
+import { autoRootRefusal } from "../src/hub.ts";
 import { sha256 } from "../src/store.ts";
 
 let root: string;
@@ -154,6 +156,108 @@ describe("end to end over HTTP and WS", () => {
   });
 });
 
+describe("planchat open: find or create the workspace of a path", () => {
+  const git = (dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    expect(Bun.spawnSync(["git", "init", "-q", dir]).exitCode).toBe(0);
+  };
+
+  test("a file outside every workspace gets one at its git toplevel; the session hears that file only", async () => {
+    const url = await start();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "planchat-open-")));
+    git(repo);
+    mkdirSync(join(repo, "docs"));
+    writeFileSync(join(repo, "docs", "plan.md"), "plan\n");
+    writeFileSync(join(repo, "other.md"), "other\n");
+    const rev = new PlanchatClient({ url, token: TOKEN, session: "rev" });
+    const r = await rev.open([join(repo, "docs", "plan.md")]);
+    expect(r.session).toBe("rev");
+    expect(r.opened).toHaveLength(1);
+    expect(r.opened[0]).toMatchObject({ root: repo, file: "docs/plan.md", dir: null, created: true });
+    const ws = r.opened[0].ws;
+    expect((await rev.workspaces()).map((w) => w.name)).toContain(ws);
+    const subs = (await rev.sessions()).find((s) => s.name === "rev").subscriptions;
+    expect(subs).toEqual([{ ws, globs: ["docs/plan.md"], cursor: 0 }]);
+
+    // again, and a second file: no new workspace, the subscription grows
+    const again = await rev.open([join(repo, "docs", "plan.md"), join(repo, "other.md")]);
+    expect(again.opened.map((o) => [o.ws, o.file, o.created])).toEqual([
+      [ws, "docs/plan.md", false],
+      [ws, "other.md", false],
+    ]);
+    expect((await rev.sessions()).find((s) => s.name === "rev").subscriptions[0].globs).toEqual(["docs/plan.md", "other.md"]);
+  });
+
+  test("a repository the containing workspace excludes gets its own workspace inside it", async () => {
+    const url = await start(true, { workspaces: [{ name: "w", root, include: ["**"], exclude: ["**/.worktrees/**"] }] });
+    const wt = join(realpathSync(root), ".worktrees", "feat-x");
+    git(wt);
+    writeFileSync(join(wt, "draft.md"), "draft\n");
+    const r = await new PlanchatClient({ url, token: TOKEN }).open([join(wt, "draft.md")]);
+    expect(r.session).toBeNull();
+    expect(r.opened[0]).toMatchObject({ ws: "feat-x", root: wt, file: "draft.md", created: true });
+  });
+
+  test("a gitignored file whose repository is a workspace already gets a workspace at its directory", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "planchat-open-")));
+    git(repo);
+    writeFileSync(join(repo, ".gitignore"), "plans/\n");
+    mkdirSync(join(repo, "plans"));
+    writeFileSync(join(repo, "plans", "p.md"), "p\n");
+    const url = await start(true, { workspaces: [{ name: "repo", root: repo, include: ["**"], exclude: [] }] });
+    const r = await new PlanchatClient({ url, token: TOKEN }).open([join(repo, "plans", "p.md")]);
+    expect(r.opened[0]).toMatchObject({ ws: "plans", root: join(repo, "plans"), file: "p.md", created: true });
+  });
+
+  test("a file written a moment ago is found in its workspace, not given a new one", async () => {
+    const url = await start();
+    writeFileSync(join(root, "fresh.md"), "fresh\n");
+    const r = await new PlanchatClient({ url, token: TOKEN }).open([join(root, "fresh.md")]);
+    expect(r.opened[0]).toMatchObject({ ws: "w", file: "fresh.md", created: false });
+  });
+
+  test("a directory opens as itself: the session hears everything under it", async () => {
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "docs", "a.md"), "a\n");
+    const url = await start();
+    const rev = new PlanchatClient({ url, token: TOKEN, session: "rev" });
+    const r = await rev.open([join(root, "docs")]);
+    expect(r.opened[0]).toMatchObject({ ws: "w", file: null, dir: "docs", created: false });
+    expect((await rev.sessions()).find((s) => s.name === "rev").subscriptions[0].globs).toEqual(["docs/**"]);
+  });
+
+  test("secrets stay hidden in a created workspace, and a secret itself is refused", async () => {
+    const url = await start();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "planchat-open-")));
+    git(repo);
+    writeFileSync(join(repo, "plan.md"), "plan\n");
+    writeFileSync(join(repo, ".env"), "TOKEN=x\n");
+    writeFileSync(join(repo, ".credentials.json"), "{}\n");
+    writeFileSync(join(repo, "auth.json"), "{}\n");
+    const human = new PlanchatClient({ url, token: TOKEN });
+    const r = await human.open([join(repo, "plan.md")]);
+    const files = await (await fetch(`${url}/api/files?ws=${r.opened[0].ws}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    expect(files.files).toEqual(["plan.md"]);
+    await expect(human.open([join(repo, ".env")])).rejects.toMatchObject({ status: 400, code: "not_shown" });
+  });
+
+  test("relative paths and missing files are refused", async () => {
+    const url = await start();
+    const human = new PlanchatClient({ url, token: TOKEN });
+    await expect(human.request("POST", "/api/open", { paths: ["plan.md"] })).rejects.toMatchObject({ status: 400 });
+    await expect(human.open([join(root, "nope.md")])).rejects.toMatchObject({ status: 404 });
+  });
+
+  test("the home directory, anything above it, keys and planchat's own directory never become a workspace", () => {
+    const home = "/home/u";
+    const own = "/home/u/.config/planchat";
+    for (const r of ["/", "/home", "/home/u", "/home/u/.ssh", "/home/u/.ssh/sub", "/home/u/.gnupg", "/home/u/.config", own]) {
+      expect(autoRootRefusal(r, home, own)).not.toBeNull();
+    }
+    for (const r of ["/home/u/src/repo", "/home/u/.claude", "/tmp/x", "/home/u2"]) expect(autoRootRefusal(r, home, own)).toBeNull();
+  });
+});
+
 describe("session scope, workspace roots, listen info", () => {
   test("/api/files?session= lists only the files that session is subscribed to", async () => {
     writeFileSync(join(root, "notes.md"), "notes\n");
@@ -201,6 +305,18 @@ describe("session scope, workspace roots, listen info", () => {
     expect(list.map((w) => w.name)).toEqual(["w"]);
   });
 
+  test("a workspace whose root is gone is skipped at startup and its directory is not created again", async () => {
+    const gone = join(home, "removed-worktree");
+    const url = await start(true, {
+      workspaces: [
+        { name: "w", root, include: ["**"], exclude: [] },
+        { name: "gone", root: gone, include: ["**"], exclude: [] },
+      ],
+    });
+    expect((await new PlanchatClient({ url, token: TOKEN }).workspaces()).map((w) => w.name)).toEqual(["w"]);
+    expect(existsSync(gone)).toBe(false);
+  });
+
   test("/api/me reports the listen port, LAN address and auth mode", async () => {
     const url = await start();
     const me = await new PlanchatClient({ url, token: TOKEN }).me();
@@ -223,6 +339,13 @@ describe("session scope, workspace roots, listen info", () => {
     expect(viaLan.status).toBe(403);
     expect((await viaLan.json()).message).toContain("from this machine only");
     expect((await add("127.0.0.1", "local")).status).toBe(201);
+    writeFileSync(join(other, "x.md"), "x\n");
+    const open = (host: string) =>
+      fetch(`http://${host}:${server.port}/api/open`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paths: [join(other, "x.md")] }) });
+    const openViaLan = await open(lanAddr!);
+    expect(openViaLan.status).toBe(403);
+    expect((await openViaLan.json()).message).toContain("from this machine only");
+    expect((await open("127.0.0.1")).status).toBe(200);
   });
 
   test("isLoopback accepts 127.0.0.0/8 and ::1 only", () => {

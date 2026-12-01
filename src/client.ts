@@ -82,6 +82,13 @@ export class PlanchatClient {
   addWorkspace(name: string, root: string, include: string[] = [], exclude: string[] = []) {
     return this.request("POST", "/api/workspaces", { name, root, include, exclude });
   }
+  /** Find or create the workspace of each absolute path; the calling session also starts hearing it. */
+  open(paths: string[]) {
+    return this.request<{
+      session: string | null;
+      opened: { ws: string; root: string; file: string | null; dir: string | null; created: boolean }[];
+    }>("POST", "/api/open", { paths });
+  }
   sessions() {
     return this.request<any[]>("GET", "/api/sessions");
   }

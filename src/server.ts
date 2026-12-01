@@ -323,14 +323,26 @@ export class PlanchatServer {
         const b = await this.body(req);
         if (typeof b.name !== "string" || typeof b.root !== "string") throw new OpError(400, "bad_request", "name and root are required");
         const w = hub.addWorkspace({ name: b.name, root: b.root, include: b.include ?? [], exclude: b.exclude ?? [] });
-        if (this.opts.persist !== false) {
-          const cfg = loadConfig(this.configFile);
-          if (!cfg.workspaces.some((x) => x.name === w.name)) cfg.workspaces.push(w.cfg);
-          saveConfig(cfg, this.configFile);
-          this.cfgMtime = configMtime(this.configFile);
-        }
+        this.persistWorkspace(w);
         return json({ name: w.name, root: w.root }, 201);
       }
+    }
+    if (m === "POST" && p === "/api/open") {
+      // Opening a path outside every workspace creates one: same rule as adding a workspace.
+      if (!local) throw new OpError(403, "forbidden", "paths are opened from this machine only (127.0.0.1)");
+      const b = await this.body(req);
+      if (!Array.isArray(b.paths) || !b.paths.length || b.paths.length > 100 || !b.paths.every((x: unknown) => typeof x === "string" && x.startsWith("/"))) {
+        throw new OpError(400, "bad_request", "paths: 1 to 100 absolute paths");
+      }
+      const a = this.actor(req, human, false);
+      const session = a.kind === "session" ? a.name : null;
+      const opened = (b.paths as string[]).map((path) => {
+        const at = hub.locate(path);
+        if (at.created) this.persistWorkspace(at.ws);
+        if (session) hub.hear(session, at);
+        return { ws: at.ws.name, root: at.ws.root, file: at.dir ? null : at.rel, dir: at.dir ? at.rel : null, created: at.created };
+      });
+      return json({ session, opened });
     }
     if (m === "GET" && p === "/api/sessions") return json(hub.sessions());
     if (m === "GET" && p === "/api/files") {
@@ -459,6 +471,14 @@ export class PlanchatServer {
     }
     if (m === "GET" && p === "/api/stream") return this.stream(q.get("ws"));
     throw new OpError(404, "not_found", `no route for ${m} ${p}`);
+  }
+
+  private persistWorkspace(w: Workspace): void {
+    if (this.opts.persist === false) return;
+    const cfg = loadConfig(this.configFile);
+    if (!cfg.workspaces.some((x) => x.name === w.name)) cfg.workspaces.push(w.cfg);
+    saveConfig(cfg, this.configFile);
+    this.cfgMtime = configMtime(this.configFile);
   }
 
   /** Accept a path relative to the workspace root, or an absolute path inside it (CLI convenience). */

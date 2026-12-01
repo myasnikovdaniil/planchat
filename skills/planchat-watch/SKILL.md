@@ -19,15 +19,25 @@ planchat sessions
 
 If it fails with "not reachable", tell the user to start `planchat serve` and stop here. If the name shows as online (`●`), pick another.
 
-If the user named the files to discuss, subscribe to exactly those before arming the Monitor, with paths relative to the workspace root:
+## 2. Open the files
 
 ```bash
-planchat --session <name> subscribe <ws> docs/plan.md docs/notes.md
+planchat --session <name> open docs/plan.md docs/notes.md
 ```
 
-The session then hears only those files, and the link from step 3 lists only them in the UI. Without it, the session subscribes on connect to the whole workspace that contains the current directory.
+Paths are absolute or relative to the current directory, and any file on this machine works. planchat finds the workspace that shows each file. When none does (another repository, a worktree, a scratch directory, a gitignored file), it creates one at the file's git toplevel, or else at the file's directory. Never run `planchat ws add` and never ask the user to add a directory. Open a file where it lies, worktrees included: never copy or move it elsewhere to show it, and never carry it back after edits. The page shows the file in place and follows your edits to it.
 
-## 2. Arm the Monitor
+The session starts hearing those files, on top of what it heard before, and the browser opens on a page that lists the session's files. Open them before arming the Monitor: a session that hears nothing yet is subscribed on connect to the whole workspace of the current directory. With no files named, `planchat --session <name> open` opens that workspace.
+
+stdout has `local <url>` and, when the daemon listens on a LAN address, `lan <url>`; stderr says whether the browser opened and which workspaces were created. Tell the user the page is open. Give the `local` link only when stderr says `not opened`. Give the `lan` link when the user reads from another device ("on the local network", "from my phone", "в локалку"). The page follows the file live, so do not open it again after editing the file; open again only for a file the user has not seen.
+
+If `open` refuses to create a workspace (the home directory, keys, a secret file, a path the workspace excludes), pass on what it said and do not work around it.
+
+Never build a link by hand. Never put anything from `config.json` into it: the config holds a hash of the token, which the daemon rejects.
+
+Do not start a second `planchat serve` and do not change the daemon's flags. If the user asks to switch the token off, tell them first what that means: without a token, anyone who can reach the LAN address reads every workspace and posts comments that reach sessions with shell access.
+
+## 3. Arm the Monitor
 
 ```
 Monitor({
@@ -37,23 +47,11 @@ Monitor({
 })
 ```
 
-The first line is `[planchat] connected as <name>; subscribed: <ws>:<globs>; pending: N`. The session is subscribed to the workspace whose root contains the current directory. If the line says it is not subscribed, run `planchat --session <name> subscribe <ws>`.
+The first line is `[planchat] connected as <name>; subscribed: <ws>:<globs>; pending: N`. If it says the session is not subscribed, run `planchat --session <name> open FILE`.
 
 `[planchat] error: session name … is already connected` means another process holds the name: pick a new one and arm again.
 
 **On every expiry notice, re-arm at once with the same command.** Nothing is lost while the Monitor is down: the daemon keeps a cursor per session and resends everything after it.
-
-## 3. Give the user the link
-
-```bash
-planchat --session <name> url [FILE]
-```
-
-It prints `local <url>` and, when the daemon listens on a LAN address, `lan <url>`, with the saved token already in the URL and the page narrowed to this session's files. Give the `lan` link when the user opens the page from another device ("on the local network", "from my phone", "в локалку"), the `local` one otherwise, and both when unsure.
-
-Never build the link by hand. Never put anything from `config.json` into it: the config holds a hash of the token, which the daemon rejects. If `url` warns that the session is not subscribed, subscribe first (step 1).
-
-Do not start a second `planchat serve` and do not change the daemon's flags. If the user asks to switch the token off, tell them first what that means: without a token, anyone who can reach the LAN address reads every workspace and posts comments that reach sessions with shell access.
 
 ## 4. Handle an event line
 
@@ -93,8 +91,9 @@ Always pass `--session <name>`: shell state does not persist between Bash calls.
 | `planchat release THREAD` | hand back: the thread goes to its audience again |
 | `planchat resolve THREAD` | close a thread you claimed |
 | `planchat create FILE BODY --exact TEXT [--nth N]` | start a thread yourself, e.g. to ask the human something |
+| `planchat open [PATH…]` | show files in the browser and hear them; creates the workspace when none shows them |
 | `planchat subscribe [WS] [GLOB…]` | change which files you hear about; replaces the previous list for that workspace |
-| `planchat url [FILE]` | links to the UI page for the user |
+| `planchat url [FILE]` | links to the UI page, without opening the browser |
 
 ## 6. Stop
 

@@ -1,7 +1,7 @@
 // The real CLI as separate processes: planchat serve, planchat events, operations.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
@@ -147,6 +147,37 @@ describe("CLI end to end", () => {
     const r = await planchat(["list", "--status", "all"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("[w] plan.md:");
+  });
+
+  test("open: a new workspace for a file outside all of them, the session hears it, the browser gets the page", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "planchat-cli-open-")));
+    expect(Bun.spawnSync(["git", "init", "-q", repo]).exitCode).toBe(0);
+    writeFileSync(join(repo, "draft.md"), "# Draft\n");
+    const bin = mkdtempSync(join(tmpdir(), "planchat-cli-browser-"));
+    const seen = join(bin, "url");
+    writeFileSync(join(bin, "browser"), `#!/bin/sh\nprintf '%s' "$1" > '${seen}'\n`);
+    chmodSync(join(bin, "browser"), 0o755);
+    const p = Bun.spawn([process.execPath, CLI, "--session", "opener", "open", join(repo, "draft.md"), "--mode", "rendered"], {
+      env: { ...env, PLANCHAT_BROWSER: join(bin, "browser") },
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    expect(await p.exited).toBe(0);
+    const ws = repo.slice(repo.lastIndexOf("/") + 1);
+    const local = `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}#ws=${ws}&file=draft.md&mode=rendered&session=opener`;
+    expect(out.trim()).toBe(`local\t${local}`);
+    expect(err).toContain(`new workspace ${ws} → ${repo}`);
+    expect(err).not.toContain(token); // the token stays out of the log line
+    for (let i = 0; i < 100 && !existsSync(seen); i++) await Bun.sleep(20);
+    expect(readFileSync(seen, "utf8")).toBe(local);
+    const subs = JSON.parse((await planchat(["sessions", "--json"])).out).find((s: any) => s.name === "opener").subscriptions;
+    expect(subs.map((x: any) => [x.ws, x.globs])).toEqual([[ws, ["draft.md"]]]);
+
+    const quiet = await planchat(["open", join(repo, "draft.md"), "--no-browser", "--no-token", "--json"]);
+    expect(quiet.code).toBe(0);
+    expect(JSON.parse(quiet.out)).toMatchObject({ session: null, opened: [{ ws, file: "draft.md", created: false }], browser: [] });
   });
 
   test("url prints the page link with the saved token, never the hash from the config", async () => {

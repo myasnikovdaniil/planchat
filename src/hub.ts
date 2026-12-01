@@ -1,15 +1,17 @@
 // All workspaces of the daemon, session presence, live connections of
 // `planchat events` / `planchat mcp`, and the fan-out to UI streams.
 
-import { realpathSync } from "node:fs";
-import { sep } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { CODEX_THREAD_RE, CodexConnection, spawnCodexQueue, type CodexQueue } from "./codex.ts";
 import { readJson, writeFileAtomic } from "./store.ts";
 import { lineRange } from "./anchor.ts";
-import { SESSION_NAME_RE, WORKSPACE_NAME_RE, normalizeWorkspace, type Config, type WorkspaceConfig } from "./config.ts";
+import { SESSION_NAME_RE, WORKSPACE_NAME_RE, normalizeWorkspace, planchatHome, type Config, type WorkspaceConfig } from "./config.ts";
+import { FileIndex } from "./files.ts";
 import { formatEvent } from "./format.ts";
 import { diffStats, lineDiff, type LineDiff } from "./linediff.ts";
-import { claimIsStale } from "./router.ts";
+import { claimIsStale, matchesAny } from "./router.ts";
 import type { Change, Thread } from "./state.ts";
 import type { StoredEvent } from "./store.ts";
 import { OpError, Workspace, type WorkspaceHooks } from "./workspace.ts";
@@ -54,6 +56,51 @@ export interface EventMsg {
   meta: Record<string, string>;
 }
 
+/** A glob that matches exactly this path. */
+export function globEscape(path: string): string {
+  return path.replace(/[\\*?[\]{}!]/g, "\\$&");
+}
+
+function realOr(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+function inside(root: string, p: string): boolean {
+  return p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/** The git toplevel of a directory (a worktree has its own), or null outside git or without git. */
+function gitToplevel(dir: string): string | null {
+  try {
+    const r = Bun.spawnSync(["git", "-C", dir, "rev-parse", "--show-toplevel"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const top = r.exitCode === 0 ? r.stdout.toString().trim() : "";
+    return top ? realOr(top) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Why `root` must not become a workspace without a human, or null when it may. */
+export function autoRootRefusal(root: string, home = realOr(homedir()), own = realOr(planchatHome())): string | null {
+  if (inside(root, home)) return `${root} is the home directory or above it`;
+  for (const dir of [join(home, ".ssh"), join(home, ".gnupg"), own]) {
+    if (inside(root, dir) || inside(dir, root)) return `${root} holds keys or planchat's own tokens`;
+  }
+  return null;
+}
+
+export interface Located {
+  ws: Workspace;
+  /** path relative to the workspace root, "/"-separated; "" for the root itself */
+  rel: string;
+  dir: boolean;
+  created: boolean;
+}
+
 export class Hub implements WorkspaceHooks {
   readonly workspaces = new Map<string, Workspace>();
   readonly presence = new Map<string, Presence>();
@@ -83,7 +130,7 @@ export class Hub implements WorkspaceHooks {
       try {
         this.addWorkspace(w);
       } catch (e) {
-        if (!(e instanceof OpError) || e.code !== "root_taken") throw e;
+        if (!(e instanceof OpError) || (e.code !== "root_taken" && e.code !== "root_missing")) throw e;
         console.error(`[planchat] skipping workspace ${w.name}: ${e.message}`);
       }
     }
@@ -156,6 +203,14 @@ export class Hub implements WorkspaceHooks {
     const wc = normalizeWorkspace(input);
     if (!WORKSPACE_NAME_RE.test(wc.name)) throw new OpError(400, "bad_request", `bad workspace name ${wc.name}`);
     if (this.workspaces.has(wc.name)) throw new OpError(409, "exists", `workspace ${wc.name} already exists`);
+    // A root that is gone (a removed worktree) stays gone: opening it would create <root>/.planchat.
+    let isDir = false;
+    try {
+      isDir = statSync(wc.root).isDirectory();
+    } catch {
+      /* missing */
+    }
+    if (!isDir) throw new OpError(404, "root_missing", `${wc.root} is not a directory`);
     // Each workspace keeps its log in <root>/.planchat; two on one directory would write the same events.jsonl.
     const real = (p: string) => {
       try {
@@ -186,6 +241,77 @@ export class Hub implements WorkspaceHooks {
       if (!this.presence.has(s.session)) this.presence.set(s.session, { online: false, lastSeen: this.startedAt });
     }
     return ws;
+  }
+
+  /**
+   * The workspace that shows `path` (a file or a directory). When none does,
+   * one is created: at the git toplevel of the path, or else at the path's
+   * own directory, with `autoExclude`. The caller makes sure the request comes
+   * from this machine: a new workspace exposes a directory.
+   */
+  locate(path: string): Located {
+    let real: string;
+    let dir: boolean;
+    try {
+      real = realpathSync(path);
+      const st = statSync(real);
+      if (!st.isFile() && !st.isDirectory()) throw new Error("not a file");
+      dir = st.isDirectory();
+    } catch {
+      throw new OpError(404, "not_found", `${path} is not a file or directory`);
+    }
+    const shows = (idx: FileIndex, rel: string) => (dir ? rel === "" || idx.dirs.has(rel) : idx.files.has(rel));
+    const relOf = (root: string) => relative(root, real).split(sep).join("/");
+    const roots = [...this.workspaces.values()].map((w) => ({ w, root: realOr(w.root) }));
+    const holders = roots.filter((x) => inside(x.root, real)).sort((a, b) => b.root.length - a.root.length);
+    for (const { w, root } of holders) {
+      if (shows(w.index, relOf(root))) return { ws: w, rel: relOf(root), dir, created: false };
+    }
+    // the watcher may not have seen a file written a moment ago
+    for (const { w, root } of holders) {
+      w.index.scan();
+      if (shows(w.index, relOf(root))) {
+        this.treeChanged(w);
+        return { ws: w, rel: relOf(root), dir, created: false };
+      }
+    }
+    const reasons: string[] = holders.map(({ w }) => `workspace ${w.name} hides it (an exclude pattern, a .gitignore, or a binary file)`);
+    const base = dir ? real : dirname(real);
+    const taken = new Set(roots.map((x) => x.root));
+    for (const root of new Set([gitToplevel(base), base])) {
+      if (!root || taken.has(root)) continue;
+      const why = autoRootRefusal(root);
+      if (why) {
+        reasons.push(`refusing to expose ${why}`);
+        continue;
+      }
+      const wc = normalizeWorkspace({ name: this.freeName(basename(root)), root, exclude: this.cfg.autoExclude });
+      const idx = new FileIndex(wc);
+      idx.scan();
+      if (!shows(idx, relOf(root))) {
+        reasons.push(`a workspace at ${root} would hide it (an exclude pattern, a .gitignore, or a binary file)`);
+        continue;
+      }
+      return { ws: this.addWorkspace(wc), rel: relOf(root), dir, created: true };
+    }
+    throw new OpError(400, "not_shown", `${real} is in no workspace and planchat will not create one for it: ${reasons.join("; ")}. A human can add a workspace with planchat ws add`);
+  }
+
+  /** A workspace name not in use, also not by a config entry skipped at startup. */
+  private freeName(base: string): string {
+    const name = base.replace(/[^A-Za-z0-9._-]/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 60) || "ws";
+    const used = (n: string) => this.workspaces.has(n) || this.cfg.workspaces.some((w) => w.name === n);
+    if (!used(name)) return name;
+    for (let i = 2; ; i++) if (!used(`${name}-${i}`)) return `${name}-${i}`;
+  }
+
+  /** Make the session hear a located path, keeping what it hears already. False when it heard it before. */
+  hear(session: string, at: Located): boolean {
+    const glob = at.dir ? (at.rel ? `${globEscape(at.rel)}/**` : "**") : globEscape(at.rel);
+    const cur = at.ws.delivery.subs.get(session)?.globs;
+    if (cur && (cur.includes(glob) || cur.includes("**") || (!at.dir && matchesAny(cur, at.rel)))) return false;
+    this.subscribe(session, at.ws.name, cur ? [...cur, glob] : [glob]);
+    return true;
   }
 
   ws(name: string | undefined | null): Workspace {
@@ -356,7 +482,7 @@ export class Hub implements WorkspaceHooks {
         w.subscribe(c.session, ["**"]);
         subscribed = [w];
       } else {
-        notes.push(cwd ? `no workspace contains ${cwd}; run planchat subscribe <ws>` : "not subscribed to any workspace; run planchat subscribe <ws>");
+        notes.push(`${cwd ? `no workspace contains ${cwd}` : "not subscribed to any workspace"}; run planchat open FILE`);
       }
     }
     c.send({

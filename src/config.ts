@@ -39,6 +39,8 @@ export interface Config {
   allowedHosts: string[];
   /** the codex binary the daemon runs to deliver events into Codex sessions */
   codexBin: string;
+  /** exclude globs of a workspace that `planchat open` creates on its own */
+  autoExclude: string[];
 }
 
 export const DEFAULT_REACTIONS: ReactionDef[] = [
@@ -51,6 +53,36 @@ export const DEFAULT_REACTIONS: ReactionDef[] = [
 ];
 
 export const DEFAULT_EXCLUDE = ["**/node_modules/**", "**/.git/**", "**/.planchat/**"];
+
+/** What a workspace created by `planchat open` hides: secret and credential files, and nested worktrees. */
+export const DEFAULT_AUTO_EXCLUDE = [
+  "**/.credentials.json",
+  "**/credentials.json",
+  "**/auth.json",
+  "**/.netrc",
+  "**/.git-credentials",
+  "**/.npmrc",
+  "**/.pypirc",
+  "**/*.tfstate",
+  "**/*.tfstate.*",
+  "**/.env",
+  "**/.env.*",
+  "**/*.pem",
+  "**/*.key",
+  "**/*.p12",
+  "**/*.pfx",
+  "**/*.secret",
+  "**/*.credential",
+  "**/*.kubeconfig",
+  "**/kubeconfig",
+  "**/talosconfig",
+  "**/secrets.yaml",
+  "**/id_rsa",
+  "**/id_rsa.*",
+  "**/id_ed25519",
+  "**/id_ed25519.*",
+  "**/.worktrees/**",
+];
 
 export function planchatHome(): string {
   return process.env.PLANCHAT_HOME ?? join(homedir(), ".config", "planchat");
@@ -86,6 +118,7 @@ export function defaultConfig(): Config {
     debounceMs: 150,
     allowedHosts: [],
     codexBin: "codex",
+    autoExclude: DEFAULT_AUTO_EXCLUDE,
   };
 }
 

@@ -9,6 +9,7 @@ Comment threads on character ranges of files, delivered live to coding agents th
 - Anchors follow edits of the file (diff against a snapshot); text that is gone becomes an orphaned thread instead of a comment on the wrong place.
 - Every agent reply (and resolve) carries what the agent changed in the thread's file since it took the thread or since the previous comment: `+N −M` in the thread, a line diff on click.
 - A link can narrow the UI to the files one session is discussing, so several reviews run side by side on one daemon.
+- `planchat open FILE` opens that page in the browser. A file outside every workspace gets a workspace of its own, so nobody has to add directories by hand.
 
 One daemon serves the whole machine. A **workspace** is a directory it exposes; a **session** is a named agent session subscribed to some files of some workspaces. A human comment reaches the sessions subscribed to that file.
 
@@ -26,15 +27,15 @@ install -m 755 dist/planchat ~/.local/bin/planchat
 
 ```bash
 planchat token add "$USER" --save      # prints a token once; --save writes ~/.config/planchat/token for the CLI
-planchat ws add docs ~/src/my-project  # a workspace: a directory exposed in the UI
 planchat serve                         # 127.0.0.1:7717; prints the listen addresses
+planchat open ~/src/my-project/docs/plan.md
 ```
 
-Then get the link to the UI with `planchat url` (see [Opening the UI](#opening-the-ui)).
+`planchat open` creates the workspace `my-project` at the git toplevel of the file and opens the page in the browser (see [Opening the UI](#opening-the-ui)). `planchat ws add NAME PATH` adds one by hand, with your own `--include`/`--exclude`.
 
 Add `.planchat/` to the project's `.gitignore` (or to your global git ignore): the daemon keeps its event log, snapshots and delivery cursors there.
 
-The UI lists every file of a workspace that its `.gitignore` files do not ignore. planchat reads only `.gitignore` files inside the workspace, not `.git/info/exclude` or a global ignore file, so exclude what must not show up, for example secrets committed to the repository and worktree directories:
+The UI lists every file of a workspace that its `.gitignore` files do not ignore. planchat reads only `.gitignore` files inside the workspace, not `.git/info/exclude` or a global ignore file. A workspace that `planchat open` creates excludes the patterns in `autoExclude` (secret and credential files such as `.env`, keys, `.credentials.json`, `*.tfstate`, and `.worktrees/`). For one you add by hand, exclude what must not show up, for example secrets committed to the repository and worktree directories:
 
 ```bash
 planchat ws add infra ~/src/infra --exclude '**/.worktrees/**' --exclude '**/kubeconfig' --exclude '**/*.key' --exclude '**/.env'
@@ -64,6 +65,16 @@ systemctl --user enable --now planchat
 ## Opening the UI
 
 ```bash
+planchat open docs/plan.md          # any file or directory on this machine; several at once
+```
+
+`open` finds the workspace that shows the path. When none does, it creates one: at the git toplevel of the path (a worktree has its own), or at the path's directory when the toplevel is a workspace already that hides the path (a gitignored file) or the path is not in git. The new workspace goes into the config and excludes `autoExclude`. It never creates one at the home directory or above, inside or around `~/.ssh`, `~/.gnupg` or planchat's own directory, and it refuses a path that the new workspace would hide, such as a `.env` file.
+
+With `--session` (or inside a connected agent shell) the session starts hearing the opened files, on top of what it heard before, and the page lists that session's files. Then `open` starts the browser on the local link: `open` on macOS, `xdg-open` on Linux with a graphical session, or the command in `PLANCHAT_BROWSER` (`none` turns it off, as does `--no-browser`). It prints the same links as `planchat url`, one page per workspace. Without a path it opens the workspace of the current directory.
+
+`planchat url` prints the links without opening anything:
+
+```bash
 planchat url docs/plan.md
 ```
 
@@ -86,12 +97,13 @@ Or set `lan` in the config. Each person gets their own token (`planchat token ad
 
 ## Reviewing a few files
 
-Subscribe the session to the files under discussion, with paths relative to the workspace root, and open the link with that session:
+Open the files under discussion with the session that discusses them:
 
 ```bash
-planchat --session plan-review subscribe docs docs/plan.md docs/rollout.md
-planchat --session plan-review url docs/plan.md
+planchat --session plan-review open docs/plan.md docs/rollout.md
 ```
+
+`planchat --session NAME subscribe WS GLOB…` sets the session's file list for a workspace instead of adding to it.
 
 A link with `session=<name>` lists only the files that session is subscribed to. The list follows the subscription live. A link without a file opens the first file of the list. "all files" next to the session name goes back to the whole workspace, and clicking a session in the sidebar narrows the list to it.
 
@@ -116,7 +128,7 @@ Install the skill and ask the session to watch planchat:
 mkdir -p ~/.claude/skills && cp -r skills/planchat-watch ~/.claude/skills/
 ```
 
-The skill picks a session name, subscribes it to the files the user named (or to the whole workspace of the current directory), arms a Monitor on `planchat events --session <name>` (30 minutes, re-armed on every expiry), gives the user the link from `planchat url`, and handles each event through claim → work → reply → resolve. The session runs the CLI through Bash, always with `--session <name>`.
+The skill picks a session name, opens the files the user named with `planchat open` (or the workspace of the current directory), arms a Monitor on `planchat events --session <name>` (30 minutes, re-armed on every expiry), and handles each event through claim → work → reply → resolve. The session runs the CLI through Bash, always with `--session <name>`.
 
 Events are one line each:
 
@@ -168,6 +180,7 @@ Any agent that can run a command uses the CLI with `--session <name>` and polls 
 planchat serve [--port N] [--lan ADDR] [--no-auth [--no-auth-lan]]
 planchat ws add NAME PATH [--include GLOB]... [--exclude GLOB]... | planchat ws list
 planchat token add NAME [--save]
+planchat open [PATH]... [--mode source|rendered] [--no-browser] [--no-token]
 planchat url [FILE] [--ws W] [--mode source|rendered] [--no-token]
 planchat events [--session NAME] [--cwd DIR]
 planchat mcp [--session NAME] [--channel]
@@ -205,13 +218,14 @@ Offsets in `--start/--end` are UTF-16 code units of the raw file (CRLF counts as
 | `debounceMs` | 150 | file watcher debounce |
 | `allowedHosts` | [] | extra `Host` header values (DNS rebinding guard) |
 | `codexBin` | `codex` | binary the daemon runs for `codex queue` |
+| `autoExclude` | secret and credential files, `**/.worktrees/**` | exclude globs of a workspace that `planchat open` creates |
 
 The daemon reads `tokens` again when the file changes, and `planchat ws add` against a running daemon adds the workspace at once. Other edits to the file take a restart.
 
 ## Security
 
 - Every request needs a token: a bearer header from the CLI, or the cookie a `?token=` link sets in the browser. The cookie is HttpOnly and SameSite=Strict. `Host` must be a listen address (or in `allowedHosts`), and a browser request that changes something must come from the same origin.
-- Workspaces are added only from the machine itself (a request from 127.0.0.1 or ::1), with or without a token: whoever reaches the LAN address cannot expose another directory.
+- Workspaces are added only from the machine itself (a request from 127.0.0.1 or ::1), with or without a token: whoever reaches the LAN address cannot expose another directory. `planchat ws add` takes any root and only from a human. `planchat open` creates a workspace for an agent session too, but only at the git toplevel of the opened path or at its directory, never at the home directory or above, `~/.ssh`, `~/.gnupg` or planchat's own directory, and with `autoExclude`.
 - One directory is the root of at most one workspace. A second one on the same root is refused, and a duplicate in the config is skipped at startup with an error in the log.
 - Inside a Claude Code or Codex shell, a command that changes something and has no `--session` is refused unless that agent session is connected (`planchat events`/`planchat mcp` for Claude, `planchat attach codex` for Codex): the daemon maps `CLAUDE_CODE_SESSION_ID` / `CODEX_THREAD_ID` to the session name. A human typing in such a shell passes `--human`. This keeps an agent from posting as a human and waking other sessions.
 - `--no-auth` listens on 127.0.0.1 only. `--no-auth --no-auth-lan --lan ADDR` drops the token on the LAN address too and prints a warning: anyone on that network reads every workspace and posts comments, and comments reach agent sessions that have shell access. Prefer a token per person.
