@@ -30,7 +30,7 @@ interface WsData {
   conn?: Connection;
 }
 
-type Ui = { indexHtml: string; appJs: string; appCss: string };
+type Ui = { indexHtml: string; appJs: string; appCss: string; mermaidJs?: string };
 
 async function loadUi(): Promise<Ui | null> {
   try {
@@ -269,6 +269,7 @@ export class PlanchatServer {
     }
     if (path === "/app.js") return new Response(ui.appJs, { headers: { ...headers, "content-type": "text/javascript; charset=utf-8" } });
     if (path === "/app.css") return new Response(ui.appCss, { headers: { ...headers, "content-type": "text/css; charset=utf-8" } });
+    if (path === "/mermaid.js" && ui.mermaidJs) return new Response(ui.mermaidJs, { headers: { ...headers, "content-type": "text/javascript; charset=utf-8" } });
     return new Response("not found\n", { status: 404 });
   }
 

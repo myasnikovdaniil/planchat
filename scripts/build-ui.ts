@@ -22,6 +22,8 @@ if (!result.success) {
 const js = await result.outputs[0].text();
 writeFileSync(join(out, "app.js"), js);
 writeFileSync(join(out, "app.css"), readFileSync(join(root, "ui", "style.css"), "utf8"));
+// the prebuilt browser bundle of mermaid; the UI loads it on the first diagram
+writeFileSync(join(out, "mermaid.js"), readFileSync(join(root, "node_modules", "mermaid", "dist", "mermaid.min.js"), "utf8"));
 writeFileSync(
   join(out, "index.html"),
   `<!doctype html>
@@ -48,7 +50,9 @@ import indexHtml from "../dist/ui/index.html" with { type: "text" };
 import appJs from "../dist/ui/app.js" with { type: "text" };
 // @ts-ignore
 import appCss from "../dist/ui/app.css" with { type: "text" };
-export default { indexHtml, appJs, appCss } as unknown as { indexHtml: string; appJs: string; appCss: string };
+// @ts-ignore
+import mermaidJs from "../dist/ui/mermaid.js" with { type: "text" };
+export default { indexHtml, appJs, appCss, mermaidJs } as unknown as { indexHtml: string; appJs: string; appCss: string; mermaidJs: string };
 `,
 );
 console.log(`ui: ${(js.length / 1024).toFixed(0)} KiB js → ${out}`);

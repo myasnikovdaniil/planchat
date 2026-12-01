@@ -94,6 +94,7 @@ const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(String(e)));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+page.on("response", (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url().replace(url, "")}`));
 
 try {
   // --- source mode, CRLF file
@@ -234,10 +235,42 @@ try {
   await page.waitForSelector(".sidebar .tree .row.dir >> text=src", { timeout: 3000 });
   check("a subscription change updates the scoped list live", true);
 
+  // --- mermaid: drawn under the page's CSP, a broken one says why, a thread unfolds the source
+  writeFileSync(
+    join(root, "docs", "diagram.md"),
+    "# Flow\n\n```mermaid\nflowchart LR\n  Draft --> Review\n  Review --> Ship\n```\n\n```mermaid\nflowchart LR\n  A -->\n```\n",
+  );
+  hub.subscribe("rev", "w", ["docs/**", "src/**"]);
+  for (let i = 0; i < 100 && !hub.ws("w").index.files.has("docs/diagram.md"); i++) await Bun.sleep(20);
+  await page.goto(`${url}/#ws=w&file=docs/diagram.md&mode=rendered`);
+  await page.waitForSelector(".mermaid-diagram svg", { timeout: 15000 });
+  await page.waitForSelector(".mermaid-diagram.error", { timeout: 15000 });
+  const drawn = await page.$$eval(".mermaid-diagram", (els) => els.map((e) => (e.querySelector("svg") ? "svg" : e.classList.contains("error") ? "error" : "?")));
+  check("a mermaid block is drawn as SVG, a broken one shows the error", JSON.stringify(drawn) === '["svg","error"]', JSON.stringify(drawn));
+  const labels = await page.$eval(".mermaid-diagram svg", (svg) => [...svg.querySelectorAll(".nodeLabel")].map((e) => e.textContent).join(" "));
+  check("the diagram carries its labels", labels.includes("Review") && labels.includes("Ship"), labels);
+  const folded = await page.$$eval("details.mermaid-source", (els) => els.map((e) => (e as HTMLDetailsElement).open));
+  check("the source of a good diagram is folded, of a broken one unfolded", JSON.stringify(folded) === "[false,true]", JSON.stringify(folded));
+  hub.ws("w").createThread({ kind: "human", name: "alice" }, { file: "docs/diagram.md", anchor: { exact: "Review --> Ship" }, body: "ship later" });
+  await page.waitForFunction(() => (document.querySelector("details.mermaid-source") as HTMLDetailsElement | null)?.open === true, null, { timeout: 3000 });
+  const hlInDiagram = await page.evaluate(() => {
+    const hl = (CSS as any).highlights?.get("planchat");
+    return hl ? [...hl].map((r: Range) => r.toString()).join("|") : "";
+  });
+  check("a thread on the diagram source unfolds it and highlights the text", hlInDiagram.includes("Review --> Ship"), hlInDiagram);
+  if (shots) await page.screenshot({ path: join(shots, "7-mermaid.png") });
+  await page.click(".icon-btn[title=theme]");
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  if (shots) {
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: join(shots, "8-mermaid-light.png") });
+  }
+
   check("no page errors", errors.length === 0, errors.join(" | "));
 } catch (e) {
   failures++;
   console.error(e);
+  if (errors.length) console.error(`page errors: ${errors.join(" | ")}`);
   if (shots) await page.screenshot({ path: join(shots, "error.png") });
 } finally {
   await browser.close();

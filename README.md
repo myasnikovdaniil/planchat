@@ -10,6 +10,7 @@ Comment threads on character ranges of files, delivered live to coding agents th
 - Every agent reply (and resolve) carries what the agent changed in the thread's file since it took the thread or since the previous comment: `+N −M` in the thread, a line diff on click.
 - A link can narrow the UI to the files one session is discussing, so several reviews run side by side on one daemon.
 - `planchat open FILE` opens that page in the browser. A file outside every workspace gets a workspace of its own, so nobody has to add directories by hand.
+- Mermaid blocks in markdown are drawn as diagrams in the rendered view; their source stays below, folded, and takes comments.
 
 One daemon serves the whole machine. A **workspace** is a directory it exposes; a **session** is a named agent session subscribed to some files of some workspaces. A human comment reaches the sessions subscribed to that file.
 
@@ -246,7 +247,7 @@ Delivery is at-least-once: the daemon keeps a cursor per session and resends eve
 
 ```bash
 bun test                          # unit + integration (daemon, WS, CLI processes)
-bun run scripts/ui-smoke.ts       # headless Chromium: selection → comment in both modes, live updates, session scope
+bun run scripts/ui-smoke.ts       # headless Chromium: selection → comment in both modes, live updates, session scope, mermaid
 npx tsc --noEmit -p .
 ```
 

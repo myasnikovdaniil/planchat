@@ -1418,6 +1418,37 @@ button.session-row:hover {
   padding: 0;
   font-size: 13px;
 }
+.markdown-body .mermaid-block {
+  margin: 0 0 1em;
+}
+.markdown-body .mermaid-diagram {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  overflow: auto;
+  text-align: center;
+  color: var(--fg-3);
+  font-size: 13px;
+}
+.markdown-body .mermaid-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+.markdown-body .mermaid-diagram.error {
+  text-align: left;
+  white-space: pre-wrap;
+  color: var(--fg-2);
+  font-family: ui-monospace, monospace;
+}
+.markdown-body .mermaid-source > summary {
+  cursor: pointer;
+  margin: 6px 2px;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.markdown-body .mermaid-source > pre {
+  margin: 0;
+}
 .markdown-body blockquote {
   margin: 0 0 1em;
   padding: 2px 16px;

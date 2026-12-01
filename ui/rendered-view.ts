@@ -29,6 +29,56 @@ function safeUrl(url: unknown, image = false): string | null {
 
 const hasHighlights = typeof CSS !== "undefined" && "highlights" in CSS && typeof (globalThis as any).Highlight === "function";
 
+// ```mermaid blocks: the diagram is drawn above the code block, which stays in
+// the page (folded) so its text keeps the source map and takes comments.
+// The library is ~3.5 MB, so /mermaid.js loads only once a page has a diagram.
+
+let mermaidLib: Promise<any> | null = null;
+function loadMermaid(): Promise<any> {
+  return (mermaidLib ??= new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = "/mermaid.js";
+    s.onload = () => {
+      const m = (globalThis as any).mermaid;
+      if (m) ok(m);
+      else fail(new Error("/mermaid.js did not define mermaid"));
+    };
+    s.onerror = () => {
+      mermaidLib = null;
+      fail(new Error("could not load /mermaid.js"));
+    };
+    document.head.appendChild(s);
+  }));
+}
+
+type MermaidTheme = "dark" | "default";
+const svgCache = new Map<string, string>();
+let renderSeq = 0;
+// mermaid keeps one global config, so renders go one at a time
+let renderChain: Promise<unknown> = Promise.resolve();
+
+async function renderMermaid(source: string, theme: MermaidTheme): Promise<string> {
+  const key = `${theme}\0${source}`;
+  const hit = svgCache.get(key);
+  if (hit) return hit;
+  const m = await loadMermaid();
+  const run = renderChain.then(async () => {
+    m.initialize({ startOnLoad: false, securityLevel: "strict", theme, suppressErrorRendering: true });
+    return (await m.render(`planchat-mermaid-${++renderSeq}`, source)).svg as string;
+  });
+  renderChain = run.catch(() => undefined);
+  const svg = await run;
+  if (svgCache.size > 200) svgCache.clear();
+  svgCache.set(key, svg);
+  return svg;
+}
+
+interface Diagram {
+  box: HTMLElement;
+  source: HTMLDetailsElement;
+  text: string;
+}
+
 export class RenderedView implements DocView {
   private readonly root: HTMLElement;
   private texts: { node: Text; map: CharMap | null }[] = [];
@@ -37,6 +87,10 @@ export class RenderedView implements DocView {
   private rangesByThread = new Map<string, Range[]>();
   private source = "";
   private ro: ResizeObserver;
+  private diagrams: Diagram[] = [];
+  /** folded diagram sources already unfolded for a thread; the user may fold them again */
+  private unfolded = new WeakSet<HTMLDetailsElement>();
+  private themeWatch: MutationObserver;
 
   constructor(
     private readonly host: HTMLElement,
@@ -49,6 +103,8 @@ export class RenderedView implements DocView {
     this.root.addEventListener("mouseup", (e) => setTimeout(() => this.onMouseUp(e), 0));
     this.ro = new ResizeObserver(() => this.cb.onLayout());
     this.ro.observe(this.root);
+    this.themeWatch = new MutationObserver(() => this.drawDiagrams());
+    this.themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     this.setContent(content);
   }
 
@@ -98,8 +154,48 @@ export class RenderedView implements DocView {
       }
     };
     build(hast, frag);
+    this.diagrams = [];
+    for (const code of frag.querySelectorAll("pre > code.language-mermaid")) {
+      const pre = code.parentElement!;
+      const block = document.createElement("div");
+      block.className = "mermaid-block";
+      const box = document.createElement("div");
+      box.className = "mermaid-diagram";
+      const source = document.createElement("details");
+      source.className = "mermaid-source";
+      const summary = document.createElement("summary");
+      summary.textContent = "diagram source";
+      pre.replaceWith(block);
+      source.append(summary, pre);
+      block.append(box, source);
+      this.diagrams.push({ box, source, text: code.textContent ?? "" });
+    }
     this.root.replaceChildren(frag);
+    this.drawDiagrams();
     this.setThreads(this.threads, this.active);
+  }
+
+  private drawDiagrams(): void {
+    const theme: MermaidTheme = document.documentElement.dataset.theme === "light" ? "default" : "dark";
+    for (const d of this.diagrams) {
+      const cached = svgCache.get(`${theme}\0${d.text}`);
+      if (cached) {
+        d.box.innerHTML = cached; // mermaid output, sanitized by mermaid itself (securityLevel strict)
+        continue;
+      }
+      if (!d.box.firstChild) d.box.textContent = "drawing the diagram…";
+      renderMermaid(d.text, theme).then(
+        (svg) => {
+          d.box.classList.remove("error");
+          d.box.innerHTML = svg;
+        },
+        (e) => {
+          d.box.classList.add("error");
+          d.box.textContent = `Mermaid could not draw this: ${e instanceof Error ? e.message : String(e)}`;
+          d.source.open = true;
+        },
+      );
+    }
   }
 
   private active: string | null = null;
@@ -121,6 +217,15 @@ export class RenderedView implements DocView {
         ranges.push(range);
       }
       this.rangesByThread.set(t.id, ranges);
+      // an open thread inside a diagram's source unfolds it, once
+      if (t.status !== "open") continue;
+      for (const r of ranges) {
+        const det = r.startContainer.parentElement?.closest<HTMLDetailsElement>("details.mermaid-source");
+        if (det && !this.unfolded.has(det)) {
+          this.unfolded.add(det);
+          det.open = true;
+        }
+      }
     }
     if (!hasHighlights) return;
     const H = (globalThis as any).Highlight;
@@ -214,6 +319,7 @@ export class RenderedView implements DocView {
 
   destroy(): void {
     this.ro.disconnect();
+    this.themeWatch.disconnect();
     if (hasHighlights) for (const n of ["planchat", "planchat-resolved", "planchat-active"]) (CSS as any).highlights.delete(n);
     this.root.remove();
   }
