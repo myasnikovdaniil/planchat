@@ -566,6 +566,12 @@ function App() {
 
   useEffect(() => writeHash({ ws, file: path, mode, t: active, session: scope }), [ws, path, mode, active, scope]);
 
+  // the tab names the session this view is scoped to (the workspace when there is none) and the open file
+  useEffect(() => {
+    const head = [scope ?? ws, path?.split("/").pop()].filter(Boolean).join(" · ");
+    document.title = head ? `${head} — planchat` : "planchat";
+  }, [scope, ws, path]);
+
   useEffect(() => {
     if (!ws) return;
     setFiles(null);
