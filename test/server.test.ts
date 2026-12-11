@@ -375,6 +375,6 @@ describe("session scope, workspace roots, listen info", () => {
 
   test("isLoopback accepts 127.0.0.0/8 and ::1 only", () => {
     for (const a of ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"]) expect(isLoopback(a)).toBe(true);
-    for (const a of ["192.168.0.228", "10.0.0.1", "::ffff:192.168.0.1", "fe80::1", "", undefined]) expect(isLoopback(a)).toBe(false);
+    for (const a of ["192.168.1.20", "10.0.0.1", "::ffff:192.168.0.1", "fe80::1", "", undefined]) expect(isLoopback(a)).toBe(false);
   });
 });

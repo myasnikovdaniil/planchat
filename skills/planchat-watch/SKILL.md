@@ -29,7 +29,7 @@ Paths are absolute or relative to the current directory, and any file on this ma
 
 The session starts hearing those files, on top of what it heard before, and the browser opens on a page that lists the session's files. Open them before arming the Monitor: a session that hears nothing yet is subscribed on connect to the whole workspace of the current directory. With no files named, `planchat --session <name> open` opens that workspace.
 
-stdout has `local <url>` and, when the daemon listens on a LAN address, `lan <url>`; stderr says whether the browser opened and which workspaces were created. Tell the user the page is open. Give the `local` link only when stderr says `not opened`. Give the `lan` link when the user reads from another device ("on the local network", "from my phone", "в локалку"). The page follows the file live, so do not open it again after editing the file; open again only for a file the user has not seen.
+stdout has `local <url>` and, when the daemon listens on a LAN address, `lan <url>`; stderr says whether the browser opened and which workspaces were created. Tell the user the page is open. Give the `local` link only when stderr says `not opened`. Give the `lan` link when the user reads from another device ("on the local network", "from my phone"). The page follows the file live, so do not open it again after editing the file; open again only for a file the user has not seen.
 
 If `open` refuses to create a workspace (the home directory, keys, a secret file, a path the workspace excludes), pass on what it said and do not work around it.
 

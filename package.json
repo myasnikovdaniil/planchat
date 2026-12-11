@@ -10,7 +10,8 @@
     "test": "bun test",
     "build:ui": "bun run scripts/build-ui.ts",
     "build": "bun run scripts/build-ui.ts && bun build --compile --minify src/cli.ts --outfile dist/planchat",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "smoke": "bun run scripts/build-ui.ts && bun run scripts/ui-smoke.ts"
   },
   "devDependencies": {
     "@codemirror/lang-cpp": "^6.0.3",
