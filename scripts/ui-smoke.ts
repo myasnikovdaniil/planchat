@@ -1,25 +1,15 @@
 // UI smoke test in headless Chromium: selection -> comment in source and
 // rendered mode, reactions, live reply, re-anchoring after an edit.
 //   bun run scripts/ui-smoke.ts [--shots DIR]
-// Needs a Chromium; set CHROMIUM=/path/to/chrome or have Playwright's
-// headless shell in ~/.cache/ms-playwright.
+// Needs the Chromium headless shell that the pinned playwright-core installs
+// (`npx playwright-core install --only-shell chromium`), or a browser in CHROMIUM.
 
 import { chromium, type Page } from "playwright-core";
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "../src/config.ts";
 import { PlanchatServer } from "../src/server.ts";
-
-function findChromium(): string {
-  if (process.env.CHROMIUM) return process.env.CHROMIUM;
-  const base = join(homedir(), ".cache", "ms-playwright");
-  for (const d of readdirSync(base)) {
-    if (d.startsWith("chromium_headless_shell-")) return join(base, d, "chrome-linux", "headless_shell");
-    if (d.startsWith("chromium-")) return join(base, d, "chrome-linux", "chrome");
-  }
-  throw new Error("no Chromium found; set CHROMIUM");
-}
 
 const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -89,7 +79,8 @@ async function dragSelect(page: Page, scope: string, text: string) {
   await page.mouse.up();
 }
 
-const browser = await chromium.launch({ executablePath: findChromium() });
+// without CHROMIUM, Playwright finds its own install on Linux, macOS and Windows
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(String(e)));

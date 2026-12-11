@@ -34,6 +34,15 @@ describe("mergeThreads: a fetched list against what the page already applied", (
     expect(ids(mergeThreads(prev, [], "w", "w"))).toEqual(["w/A@1"]);
   });
 
+  test("after a reconnect the server's list replaces the page's, even with lower seq numbers", () => {
+    const prev = [th("A", 2, "w", "reply after backup"), th("B", 3)];
+    const restored = [th("A", 1, "w", "root only")];
+    expect(ids(mergeThreads(prev, restored, "w", "w"))).toEqual(["w/A@2", "w/B@3"]);
+    const out = mergeThreads(prev, restored, "w", "w", true);
+    expect(ids(out)).toEqual(["w/A@1"]);
+    expect(mergeThreads(prev, restored, "w", "other", true)).toBe(prev);
+  });
+
   test("a list that arrives after the page moved to another workspace is dropped", () => {
     const shownB = [th("B1", 3, "b")];
     expect(mergeThreads(shownB, [th("A1", 9, "a")], "a", "b")).toBe(shownB);

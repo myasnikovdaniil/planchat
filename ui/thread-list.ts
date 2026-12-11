@@ -21,9 +21,12 @@ export function upsertThread(list: ThreadView[], t: ThreadView, shown: string | 
  * Take a list fetched for workspace `ws` without undoing what this page applied after the fetch was
  * sent: a newer local version of a thread wins, and a thread created after the server's answer stays.
  * A list that arrives after the page moved to another workspace is dropped.
+ * `replace` takes the server's list as it is: after a reconnect the daemon may run on an older or
+ * reset log, where seq numbers went back and the page's versions are not newer, only stale.
  */
-export function mergeThreads(prev: ThreadView[], fresh: ThreadView[], ws: string, shown: string | undefined): ThreadView[] {
+export function mergeThreads(prev: ThreadView[], fresh: ThreadView[], ws: string, shown: string | undefined, replace = false): ThreadView[] {
   if (ws !== shown) return prev;
+  if (replace) return fresh;
   const local = new Map(prev.filter((t) => t.ws === ws).map((t) => [t.id, t]));
   let top = 0;
   for (const t of fresh) top = Math.max(top, t.seq);

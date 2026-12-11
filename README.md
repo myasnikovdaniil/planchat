@@ -21,7 +21,7 @@ Requires [Bun](https://bun.sh) 1.2+ to build (the repo pins it as a dev dependen
 ```bash
 npm install            # or: bun install
 npm run build          # UI bundle + single binary dist/planchat
-install -m 755 dist/planchat ~/.local/bin/planchat   # or any directory on PATH
+mkdir -p ~/.local/bin && install -m 755 dist/planchat ~/.local/bin/planchat   # or any directory on PATH
 ```
 
 To update a running daemon, build again, install the binary the same way and restart it (`systemctl --user restart planchat` with the unit below). Reload open UI tabs afterwards: a page keeps the UI it was loaded with.
@@ -256,7 +256,7 @@ npm run smoke             # builds the UI, then headless Chromium: selection →
 
 The scripts run the Bun the repo pins, so Bun does not have to be on `PATH`.
 
-The smoke test uses Playwright's headless shell from `~/.cache/ms-playwright`, or the browser in `CHROMIUM`. Install the shell once with `npx playwright-core install --only-shell chromium`. On a machine without a desktop it may miss system libraries (`libatk-1.0.so.0` and the like); `npx playwright-core install-deps chromium` installs them and asks for sudo.
+The smoke test uses the Chromium headless shell of the Playwright version the repo pins, or the browser in `CHROMIUM`. Install the shell once with `npx playwright-core install --only-shell chromium`. On a machine without a desktop it may miss system libraries (`libatk-1.0.so.0` and the like); `npx playwright-core install-deps chromium` installs them and asks for sudo.
 
 Layout: `src/anchor.ts` (re-anchoring), `src/offsets.ts` (raw↔CodeMirror, rendered markdown → source), `src/store.ts` (event log, recovery, snapshots), `src/router.ts` (audience, claim, delivery), `src/server.ts` (HTTP, SSE, WS, auth), `src/watch.ts`, `src/client.ts`, `src/mcp.ts`, `src/cli.ts`, `ui/` (Preact + CodeMirror 6 + unified), `src/codex.ts` (delivery into Codex), `skills/planchat-watch/`, `skills/planchat-codex/`. Phase 0 findings: `docs/phase0.md`.
 

@@ -488,24 +488,24 @@ function App() {
       .catch((e) => toast(errorText(e)));
   }, []);
 
+  const wsRef = useRef(ws);
+  wsRef.current = ws;
   const loadFiles = useCallback(
     () =>
       ws &&
       api
         .files(ws, scopeRef.current)
-        // a slow answer for a scope the user already left must not overwrite the current list
-        .then((f) => f.scope?.session === scopeRef.current && setFiles(f))
+        // a slow answer for a workspace or scope the user already left must not overwrite the current list
+        .then((f) => f.ws === wsRef.current && f.scope?.session === scopeRef.current && setFiles(f))
         .catch((e) => toast(errorText(e))),
     [ws],
   );
-  const wsRef = useRef(ws);
-  wsRef.current = ws;
   const loadThreads = useCallback(
-    () =>
+    (replace = false) =>
       ws &&
       api
         .threads(ws)
-        .then((fresh) => setThreads((prev) => mergeThreads(prev, fresh, ws, wsRef.current)))
+        .then((fresh) => setThreads((prev) => mergeThreads(prev, fresh, ws, wsRef.current, replace)))
         .catch((e) => toast(errorText(e))),
     [ws],
   );
@@ -517,12 +517,15 @@ function App() {
   const loadFile = useCallback(() => {
     const p = pathRef.current;
     if (!ws || !p) return;
+    // an answer for a file or workspace no longer on screen, success or error, changes nothing
+    const current = () => ws === wsRef.current && p === pathRef.current;
     api
       .file(ws, p)
       .then((f) => {
-        if (f.path === pathRef.current) setFile((old) => (old && old.path === f.path && old.hash === f.hash ? old : f));
+        if (current()) setFile((old) => (old && old.path === f.path && old.hash === f.hash ? old : f));
       })
       .catch((e) => {
+        if (!current()) return;
         toast(errorText(e));
         setFile(null);
       });
@@ -551,7 +554,8 @@ function App() {
         }
       },
       () => {
-        loadThreads();
+        // a (re)connected stream: the daemon may have restarted on another log, so its list wins
+        loadThreads(true);
         loadFiles();
         loadSessions();
         loadFile();
