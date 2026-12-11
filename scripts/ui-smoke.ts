@@ -5,7 +5,7 @@
 // (`npx playwright-core install --only-shell chromium`), or a browser in CHROMIUM.
 
 import { chromium, type Page } from "playwright-core";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaultConfig } from "../src/config.ts";
@@ -388,7 +388,47 @@ try {
     await quiet.clock.fastForward(2_000); // the reopen waits out its backoff
     for (let i = 0; i < 40 && opened < 2; i++) await Bun.sleep(50);
     check("a quiet stream is replaced, one that gets pings is kept", kept === 1 && opened === 2, `${kept} stream request(s) while pinged, ${opened} after the silence`);
+
+    // a hidden tab does not poll either
+    let polls = 0;
+    quiet.on("request", (r) => r.url().includes("/api/threads?") && polls++);
+    await setVisible(quiet, false);
+    await quiet.clock.fastForward(65_000);
+    await Bun.sleep(300);
+    check("a hidden tab does not poll", polls === 0, `${polls} thread list request(s) in 65 s hidden`);
     await quiet.close();
+  }
+
+  // --- a daemon restarted on an older log: the page drops what the log no longer has
+  {
+    const root2 = mkdtempSync(join(tmpdir(), "planchat-ui-restart-"));
+    writeFileSync(join(root2, "plan.md"), "# Plan\n\nStep one.\n");
+    const cfg = { ...defaultConfig(), port: 0, defaultAuthor: "alice", workspaces: [{ name: "r", root: root2, include: ["**"], exclude: [] }], debounceMs: 50 };
+    const first = new PlanchatServer(cfg, { port: 0, lan: null, auth: false, persist: false, quiet: true });
+    await first.start();
+    const port = first.port;
+    const r = first.hub.ws("r");
+    const t2 = r.createThread({ kind: "human", name: "alice" }, { file: "plan.md", anchor: { exact: "Step one." }, body: "root comment" });
+    const backup = mkdtempSync(join(tmpdir(), "planchat-ui-backup-"));
+    cpSync(join(root2, ".planchat"), join(backup, ".planchat"), { recursive: true });
+    r.reply({ kind: "session", name: "a" }, t2.id, "reply after the backup");
+
+    const restarted = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await restarted.goto(`http://127.0.0.1:${port}/#ws=r&file=plan.md&t=${t2.id}`);
+    await restarted.waitForSelector(".thread.active .comments >> text=reply after the backup");
+    first.stop();
+    rmSync(join(root2, ".planchat"), { recursive: true, force: true });
+    cpSync(join(backup, ".planchat"), join(root2, ".planchat"), { recursive: true });
+    const second = new PlanchatServer({ ...cfg, port }, { port, lan: null, auth: false, persist: false, quiet: true });
+    await second.start();
+    const dropped = await restarted
+      .waitForFunction(() => !document.querySelector(".thread.active .comments")?.textContent?.includes("reply after the backup"), null, { timeout: 8000 })
+      .then(() => true)
+      .catch(() => false);
+    const rootKept = !!(await restarted.$(".thread.active .comments >> text=root comment"));
+    check("after a restart on an older log the page shows that log, not its own newer copy", dropped && rootKept, JSON.stringify({ dropped, rootKept }));
+    await restarted.close();
+    second.stop();
   }
 
   check("no page errors", errors.length === 0, errors.join(" | "));
