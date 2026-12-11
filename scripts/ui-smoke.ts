@@ -266,6 +266,53 @@ try {
     await page.screenshot({ path: join(shots, "8-mermaid-light.png") });
   }
 
+  // --- a dead stream: own actions still show at once, and a stream the browser gave up on is replaced
+  // (own pages, so the failed stream requests stay out of `errors`)
+  {
+    const t = [...hub.ws("w").state.threads.values()].find((x) => x.file === "src/app.ts")!;
+    const view = `${url}/#ws=w&file=src/app.ts&t=${t.id}`;
+
+    const blocked = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await blocked.route("**/api/stream*", (r) => r.abort());
+    await blocked.goto(view);
+    await blocked.waitForSelector(".thread.active .composer textarea");
+    await blocked.fill(".thread.active .composer textarea", "sent without a stream");
+    const t0 = Date.now();
+    await blocked.press(".thread.active .composer textarea", "Control+Enter");
+    const own = await blocked
+      .waitForSelector(".thread.active .comments >> text=sent without a stream", { timeout: 1000 })
+      .then(() => Date.now() - t0)
+      .catch(() => -1);
+    check("own reply shows from the answer while the stream is down", own >= 0, own >= 0 ? `${own} ms` : "not shown within 1 s");
+
+    hub.ws("w").reply({ kind: "session", name: "a" }, t.id, "landed while the stream was down");
+    await Bun.sleep(500);
+    const early = await blocked.$(".thread.active .comments >> text=landed while the stream was down");
+    await blocked.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const caught = await blocked
+      .waitForSelector(".thread.active .comments >> text=landed while the stream was down", { timeout: 1000 })
+      .then(() => true)
+      .catch(() => false);
+    check("a tab shown again catches up on what it missed", !early && caught, early ? "shown before the tab came back" : caught ? "" : "not shown within 1 s");
+    await blocked.close();
+
+    const refused = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    let streams = 0;
+    refused.on("request", (r) => r.url().includes("/api/stream") && streams++);
+    // a non-200 answer closes an EventSource for good: the browser does not retry it
+    await refused.route("**/api/stream*", (r) => r.fulfill({ status: 503, body: "down" }), { times: 1 });
+    await refused.goto(view);
+    await refused.waitForSelector(".thread.active .composer textarea");
+    for (let i = 0; i < 100 && streams < 2; i++) await Bun.sleep(50);
+    hub.ws("w").reply({ kind: "session", name: "a" }, t.id, "after the stream came back");
+    const back = await refused
+      .waitForSelector(".thread.active .comments >> text=after the stream came back", { timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    check("a stream closed by the browser is opened again", streams >= 2 && back, `${streams} stream request(s)`);
+    await refused.close();
+  }
+
   check("no page errors", errors.length === 0, errors.join(" | "));
 } catch (e) {
   failures++;

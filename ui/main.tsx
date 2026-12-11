@@ -1,9 +1,10 @@
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { api, ApiError, stream, type FileContent, type FileList, type Me, type SessionInfo, type ThreadView } from "./api.ts";
+import { api, ApiError, onThread, stream, type FileContent, type FileList, type Me, type SessionInfo, type ThreadView } from "./api.ts";
 import type { DocView, Selection } from "./doc-view.ts";
 import { SourceView } from "./source-view.ts";
 import { RenderedView } from "./rendered-view.ts";
+import { mergeThreads, upsertThread } from "./thread-list.ts";
 import { Avatar, Composer, errorText, ThreadItem, type Intent } from "./threads.tsx";
 import {
   IconBot,
@@ -497,7 +498,19 @@ function App() {
         .catch((e) => toast(errorText(e))),
     [ws],
   );
-  const loadThreads = useCallback(() => ws && api.threads(ws).then(setThreads).catch((e) => toast(errorText(e))), [ws]);
+  const loadThreads = useCallback(
+    () =>
+      ws &&
+      api
+        .threads(ws)
+        .then((fresh) => setThreads((prev) => mergeThreads(prev, fresh, ws)))
+        .catch((e) => toast(errorText(e))),
+    [ws],
+  );
+  const wsRef = useRef(ws);
+  wsRef.current = ws;
+  // this page's own actions show up from the answer, before the stream reports them
+  useEffect(() => onThread((t) => t.ws === wsRef.current && setThreads((prev) => upsertThread(prev, t))), []);
   const loadSessions = useCallback(() => api.sessions().then(setSessions).catch(() => {}), []);
   const pathRef = useRef(path);
   pathRef.current = path;
@@ -545,9 +558,19 @@ function App() {
       },
     );
     const tick = setInterval(() => (loadThreads(), loadSessions()), 30_000);
+    // a tab left in the background may have missed events: catch up when it is shown again
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      loadThreads();
+      loadFiles();
+      loadSessions();
+      loadFile();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       close();
       clearInterval(tick);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [ws]);
 

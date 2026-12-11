@@ -526,7 +526,8 @@ export class PlanchatServer {
   }
 
   private broadcastPing(): void {
-    const ping = new TextEncoder().encode(`: ping\n\n`);
+    // a named event, not an SSE comment: the page sees it and can tell a live stream from a dead one
+    const ping = new TextEncoder().encode(`event: ping\ndata: {}\n\n`);
     for (const c of this.streams) {
       try {
         c.enqueue(ping);
