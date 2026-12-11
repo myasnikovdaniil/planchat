@@ -431,6 +431,54 @@ try {
     second.stop();
   }
 
+  // --- answers that arrive after the page moved to another workspace change nothing
+  {
+    const ra = mkdtempSync(join(tmpdir(), "planchat-ui-a-"));
+    const rb = mkdtempSync(join(tmpdir(), "planchat-ui-b-"));
+    writeFileSync(join(ra, "plan.md"), "# Plan\n\nText of workspace a.\n");
+    writeFileSync(join(rb, "plan.md"), "# Plan\n\nText of workspace b.\n");
+    const two = new PlanchatServer(
+      {
+        ...defaultConfig(),
+        port: 0,
+        defaultAuthor: "alice",
+        debounceMs: 50,
+        workspaces: [
+          { name: "a", root: ra, include: ["**"], exclude: [] },
+          { name: "b", root: rb, include: ["**"], exclude: [] },
+        ],
+      },
+      { port: 0, lan: null, auth: false, persist: false, quiet: true },
+    );
+    await two.start();
+    const late = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await late.goto(`http://127.0.0.1:${two.port}/#ws=a&file=plan.md&mode=source`);
+    await late.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("workspace a"));
+    // from now on workspace a answers slowly; an edit and a new file make the page ask for both
+    const slow = new Set<string>();
+    await late.route(/\/api\/(file|files)\?ws=a(&|$)/, async (route) => {
+      slow.add(new URL(route.request().url()).pathname);
+      await Bun.sleep(1500);
+      await route.continue().catch(() => {});
+    });
+    writeFileSync(join(ra, "plan.md"), "# Plan\n\nText of workspace a, edited.\n");
+    writeFileSync(join(ra, "only-in-a.md"), "# a\n");
+    for (let i = 0; i < 60 && slow.size < 2; i++) await Bun.sleep(50);
+    const bothAsked = slow.size === 2;
+    await late.evaluate(() => (location.hash = "#ws=b&file=plan.md&mode=source"));
+    await late.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("workspace b"));
+    await Bun.sleep(2500); // the slow answers for workspace a have landed by now
+    const doc = (await late.textContent(".cm-content")) ?? "";
+    const listed = await late.$$eval(".sidebar .tree .row.file .name", (els) => els.map((e) => e.textContent));
+    check(
+      "late answers for the workspace the page left change neither the file nor the list",
+      bothAsked && doc.includes("workspace b") && !doc.includes("workspace a") && !listed.includes("only-in-a.md"),
+      JSON.stringify({ slowRequests: [...slow], doc: doc.slice(0, 40), listed }),
+    );
+    await late.close();
+    two.stop();
+  }
+
   check("no page errors", errors.length === 0, errors.join(" | "));
 } catch (e) {
   failures++;
