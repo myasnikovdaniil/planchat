@@ -14,7 +14,14 @@ import { PlanchatServer } from "../src/server.ts";
 const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
 if (shots) mkdirSync(shots, { recursive: true });
 
-const root = mkdtempSync(join(tmpdir(), "planchat-ui-"));
+// every fixture lives under one temporary directory, removed at the end
+const tmp = mkdtempSync(join(tmpdir(), "planchat-ui-"));
+const fixture = (name: string) => {
+  const d = join(tmp, name);
+  mkdirSync(d, { recursive: true });
+  return d;
+};
+const root = fixture("w");
 mkdirSync(join(root, "docs"));
 mkdirSync(join(root, "src"));
 writeFileSync(
@@ -308,7 +315,14 @@ try {
       return cond();
     };
 
-    const base = openStreams();
+    // streams of pages closed just before leave the server a moment later: wait for the count to settle
+    let base = openStreams();
+    for (let i = 0, same = 0; i < 40 && same < 3; i++) {
+      await Bun.sleep(100);
+      const n = openStreams();
+      same = n === base ? same + 1 : 0;
+      base = n;
+    }
     const away = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     await away.goto(view);
     await away.waitForSelector(".thread.active .composer textarea");
@@ -329,6 +343,21 @@ try {
       JSON.stringify({ heldWhileShown, releasedWhenHidden, early: !!early, caught }),
     );
     await away.close();
+
+    // shown again while the stream cannot connect but plain requests can: the tab still catches up
+    const nostream = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await nostream.route("**/api/stream*", (r) => r.abort());
+    await nostream.goto(view);
+    await nostream.waitForSelector(".thread.active .composer textarea");
+    await setVisible(nostream, false);
+    hub.ws("w").reply({ kind: "session", name: "a" }, t.id, "landed while the tab was hidden and the stream was out");
+    await setVisible(nostream, true);
+    const fellBack = await nostream
+      .waitForSelector(".thread.active .comments >> text=landed while the tab was hidden and the stream was out", { timeout: 6000 })
+      .then(() => true)
+      .catch(() => false);
+    check("a tab shown again catches up even when its stream cannot connect", fellBack);
+    await nostream.close();
 
     // six tabs of one browser share six connections to the daemon: with five of them hidden,
     // the shown one still gets its requests through
@@ -393,6 +422,9 @@ try {
     let polls = 0;
     quiet.on("request", (r) => r.url().includes("/api/threads?") && polls++);
     await setVisible(quiet, false);
+    // the replaced stream's hello may still have resynced just before the tab was hidden
+    await Bun.sleep(300);
+    polls = 0;
     await quiet.clock.fastForward(65_000);
     await Bun.sleep(300);
     check("a hidden tab does not poll", polls === 0, `${polls} thread list request(s) in 65 s hidden`);
@@ -401,7 +433,7 @@ try {
 
   // --- a daemon restarted on an older log: the page drops what the log no longer has
   {
-    const root2 = mkdtempSync(join(tmpdir(), "planchat-ui-restart-"));
+    const root2 = fixture("restart");
     writeFileSync(join(root2, "plan.md"), "# Plan\n\nStep one.\n");
     const cfg = { ...defaultConfig(), port: 0, defaultAuthor: "alice", workspaces: [{ name: "r", root: root2, include: ["**"], exclude: [] }], debounceMs: 50 };
     const first = new PlanchatServer(cfg, { port: 0, lan: null, auth: false, persist: false, quiet: true });
@@ -409,13 +441,26 @@ try {
     const port = first.port;
     const r = first.hub.ws("r");
     const t2 = r.createThread({ kind: "human", name: "alice" }, { file: "plan.md", anchor: { exact: "Step one." }, body: "root comment" });
-    const backup = mkdtempSync(join(tmpdir(), "planchat-ui-backup-"));
+    const backup = fixture("backup");
     cpSync(join(root2, ".planchat"), join(backup, ".planchat"), { recursive: true });
     r.reply({ kind: "session", name: "a" }, t2.id, "reply after the backup");
 
     const restarted = await browser.newPage({ viewport: { width: 1400, height: 900 } });
     await restarted.goto(`http://127.0.0.1:${port}/#ws=r&file=plan.md&t=${t2.id}`);
     await restarted.waitForSelector(".thread.active .comments >> text=reply after the backup");
+    // one more reply; the old daemon answers the page's thread list request at once, but the answer
+    // reaches the page only after the new daemon is up and the page has resynced with it
+    let heldList = false;
+    await restarted.route(/\/api\/threads\?ws=r&/, async (route) => {
+      if (heldList) return route.continue();
+      heldList = true;
+      const answer = await route.fetch();
+      await Bun.sleep(4000);
+      await route.fulfill({ response: answer }).catch(() => {});
+    });
+    r.reply({ kind: "session", name: "a" }, t2.id, "second reply after the backup");
+    for (let i = 0; i < 60 && !heldList; i++) await Bun.sleep(50);
+    await Bun.sleep(300);
     first.stop();
     rmSync(join(root2, ".planchat"), { recursive: true, force: true });
     cpSync(join(backup, ".planchat"), join(root2, ".planchat"), { recursive: true });
@@ -427,14 +472,21 @@ try {
       .catch(() => false);
     const rootKept = !!(await restarted.$(".thread.active .comments >> text=root comment"));
     check("after a restart on an older log the page shows that log, not its own newer copy", dropped && rootKept, JSON.stringify({ dropped, rootKept }));
+    await Bun.sleep(4500); // the old daemon's held answer has landed by now
+    const comments = (await restarted.textContent(".thread.active .comments")) ?? "";
+    check(
+      "an answer from before the restart, arriving after it, does not bring the old log back",
+      heldList && !comments.includes("reply after the backup"),
+      JSON.stringify({ heldList, comments: comments.slice(0, 80) }),
+    );
     await restarted.close();
     second.stop();
   }
 
   // --- answers that arrive after the page moved to another workspace change nothing
   {
-    const ra = mkdtempSync(join(tmpdir(), "planchat-ui-a-"));
-    const rb = mkdtempSync(join(tmpdir(), "planchat-ui-b-"));
+    const ra = fixture("a");
+    const rb = fixture("b");
     writeFileSync(join(ra, "plan.md"), "# Plan\n\nText of workspace a.\n");
     writeFileSync(join(rb, "plan.md"), "# Plan\n\nText of workspace b.\n");
     const two = new PlanchatServer(
@@ -476,6 +528,55 @@ try {
       JSON.stringify({ slowRequests: [...slow], doc: doc.slice(0, 40), listed }),
     );
     await late.close();
+
+    // two answers for the same file that arrive in reverse order: the older one is dropped
+    const ordered = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await ordered.goto(`http://127.0.0.1:${two.port}/#ws=b&file=plan.md&mode=source`);
+    await ordered.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("workspace b"));
+    let held = 0;
+    let answered = false;
+    await ordered.route(/\/api\/file\?ws=b&/, async (route) => {
+      if (held++ > 0) return route.continue();
+      const answer = await route.fetch(); // the server answers now, with the first edit
+      answered = true;
+      await Bun.sleep(1500);
+      await route.fulfill({ response: answer }).catch(() => {});
+    });
+    writeFileSync(join(rb, "plan.md"), "# Plan\n\nFirst edit of b.\n");
+    for (let i = 0; i < 60 && !answered; i++) await Bun.sleep(50);
+    writeFileSync(join(rb, "plan.md"), "# Plan\n\nSecond edit of b.\n");
+    const second = await ordered
+      .waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("Second edit"), null, { timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    await Bun.sleep(2000); // the held answer with the first edit has landed by now
+    const finalText = (await ordered.textContent(".cm-content")) ?? "";
+    // the same for the file list: a list held back with a file in it lands after the list without it
+    let heldFiles = 0;
+    let filesAnswered = false;
+    await ordered.route(/\/api\/files\?ws=b(&|$)/, async (route) => {
+      if (heldFiles++ > 0) return route.continue();
+      const answer = await route.fetch();
+      filesAnswered = true;
+      await Bun.sleep(1500);
+      await route.fulfill({ response: answer }).catch(() => {});
+    });
+    writeFileSync(join(rb, "short-lived.md"), "# gone soon\n");
+    for (let i = 0; i < 60 && !filesAnswered; i++) await Bun.sleep(50);
+    rmSync(join(rb, "short-lived.md"));
+    await Bun.sleep(2500);
+    const filesNow = await ordered.$$eval(".sidebar .tree .row.file .name", (els) => els.map((e) => e.textContent));
+    check(
+      "an older file list does not bring back a file that is gone",
+      filesAnswered && !filesNow.includes("short-lived.md") && filesNow.includes("plan.md"),
+      JSON.stringify({ filesAnswered, filesNow }),
+    );
+    check(
+      "an older answer for the same file does not overwrite a newer one",
+      answered && second && finalText.includes("Second edit"),
+      JSON.stringify({ answered, second, text: finalText.slice(0, 40) }),
+    );
+    await ordered.close();
     two.stop();
   }
 
@@ -488,6 +589,7 @@ try {
 } finally {
   await browser.close();
   server.stop();
+  rmSync(tmp, { recursive: true, force: true });
 }
 console.log(failures ? `${failures} failure(s)` : "all ok");
 process.exit(failures ? 1 : 0);

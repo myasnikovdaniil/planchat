@@ -56,6 +56,9 @@ describe("upsertThread: a mutation answer", () => {
     expect(ids(l)).toEqual(["w/A@3", "w/B@4"]);
     expect(ids(upsertThread(l, th("A", 6), "w"))).toEqual(["w/A@6", "w/B@4"]);
     expect(upsertThread(l, th("B", 2), "w")).toBe(l);
+    // the same seq with fresher derived fields (claimStale, lines) replaces the view
+    const same = upsertThread(l, th("B", 4, "w", "refreshed"), "w");
+    expect((same[1].comments[0] as any).body).toBe("refreshed");
   });
 
   test("an answer for a workspace that is not on screen leaves the list alone", () => {
