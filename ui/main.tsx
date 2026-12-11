@@ -561,20 +561,12 @@ function App() {
         loadFile();
       },
     );
-    const tick = setInterval(() => (loadThreads(), loadSessions()), 30_000);
-    // a tab left in the background may have missed events: catch up when it is shown again
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      loadThreads();
-      loadFiles();
-      loadSessions();
-      loadFile();
-    };
-    document.addEventListener("visibilitychange", onVisible);
+    // a hidden tab stays quiet: its stream is closed, and the hello of the next one, when the tab
+    // is shown again, brings everything it missed
+    const tick = setInterval(() => document.visibilityState !== "hidden" && (loadThreads(), loadSessions()), 30_000);
     return () => {
       close();
       clearInterval(tick);
-      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [ws]);
 

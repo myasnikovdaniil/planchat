@@ -110,12 +110,18 @@ const STREAM_STALE_MS = 60_000;
 /**
  * SSE with a callback per message and one on (re)open, so the caller can resync after a gap.
  * A stream the browser gave up on (CLOSED) or that went quiet is replaced with a new one.
+ *
+ * Only a visible tab holds a stream. A browser gives one address six HTTP/1.1 connections, and
+ * every open stream keeps one: six planchat tabs with streams would leave no connection for
+ * anything else. A hidden tab closes its stream and opens a new one when it is shown again; the
+ * new stream's hello tells the caller to resync.
  */
 export function stream(ws: string, onMsg: (m: StreamMsg) => void, onOpen: () => void): () => void {
   let es: EventSource | null = null;
   let last = Date.now();
   let backoff = 1000;
   let retry: ReturnType<typeof setTimeout> | null = null;
+  let hidden = document.visibilityState === "hidden";
 
   const open = () => {
     retry = null;
@@ -152,14 +158,33 @@ export function stream(ws: string, onMsg: (m: StreamMsg) => void, onOpen: () => 
     backoff = Math.min(backoff * 2, 30_000);
   };
 
-  const checkStale = () => Date.now() - last > STREAM_STALE_MS && reopen();
-  // a throttled background tab runs this late, but runs it as soon as the throttling stops
+  /** No stream and no pending reopen. */
+  const shut = () => {
+    if (retry) clearTimeout(retry);
+    retry = null;
+    es?.close();
+    es = null;
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      hidden = true;
+      shut();
+    } else if (hidden) {
+      hidden = false;
+      backoff = 1000;
+      open();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+
+  const checkStale = () => !hidden && Date.now() - last > STREAM_STALE_MS && reopen();
   const watchdog = setInterval(checkStale, 10_000);
 
-  open();
+  if (!hidden) open();
   return () => {
     clearInterval(watchdog);
-    if (retry) clearTimeout(retry);
-    es?.close();
+    document.removeEventListener("visibilitychange", onVisibility);
+    shut();
   };
 }

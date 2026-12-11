@@ -110,7 +110,7 @@ planchat --session plan-review open docs/plan.md docs/rollout.md
 
 A link with `session=<name>` lists only the files that session is subscribed to. The list follows the subscription live. A link without a file opens the first file of the list. "all files" next to the session name goes back to the whole workspace, and clicking a session in the sidebar narrows the list to it.
 
-Several sessions can review different files at the same time: each subscribes to its own files and the user keeps one tab per session. They all share one daemon. Do not start a second `planchat serve` on the same workspaces: each workspace keeps its log in `<root>/.planchat`, and two daemons would write the same files.
+Several sessions can review different files at the same time: each subscribes to its own files and the user keeps one tab per session. They all share one daemon. A tab in the background keeps no connection to the daemon and catches up when you switch to it. A browser opens at most six connections to one address and a visible tab keeps one of them for live updates, so more than five planchat tabs on screen at once (side-by-side windows) leave none for the page's own requests. Do not start a second `planchat serve` on the same workspaces: each workspace keeps its log in `<root>/.planchat`, and two daemons would write the same files.
 
 Inside an agent shell that is already connected (`planchat events`, `planchat mcp` or `planchat attach codex`), `planchat url` narrows the link to that session without `--session`.
 

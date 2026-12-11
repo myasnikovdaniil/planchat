@@ -276,15 +276,6 @@ try {
       .catch(() => -1);
     check("own reply shows from the answer while the stream is down", own >= 0, own >= 0 ? `${own} ms` : "not shown within 1 s");
 
-    hub.ws("w").reply({ kind: "session", name: "a" }, t.id, "landed while the stream was down");
-    await Bun.sleep(500);
-    const early = await blocked.$(".thread.active .comments >> text=landed while the stream was down");
-    await blocked.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    const caught = await blocked
-      .waitForSelector(".thread.active .comments >> text=landed while the stream was down", { timeout: 1000 })
-      .then(() => true)
-      .catch(() => false);
-    check("a tab shown again catches up on what it missed", !early && caught, early ? "shown before the tab came back" : caught ? "" : "not shown within 1 s");
     await blocked.close();
 
     const refused = await browser.newPage({ viewport: { width: 1400, height: 900 } });
@@ -302,6 +293,80 @@ try {
       .catch(() => false);
     check("a stream closed by the browser is opened again", streams >= 2 && back, `${streams} stream request(s)`);
     await refused.close();
+
+    // a hidden tab holds no stream; shown again, it opens one and catches up on what it missed.
+    // Headless pages are always visible, so the page is told it is hidden the way a browser does it.
+    const setVisible = (p: Page, visible: boolean) =>
+      p.evaluate((v) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (v ? "visible" : "hidden") });
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => !v });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, visible);
+    const openStreams = () => (server as any).streams.size as number;
+    const until = async (cond: () => boolean, ms = 3000) => {
+      for (let i = 0; i < ms / 50 && !cond(); i++) await Bun.sleep(50);
+      return cond();
+    };
+
+    const base = openStreams();
+    const away = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    await away.goto(view);
+    await away.waitForSelector(".thread.active .composer textarea");
+    const heldWhileShown = await until(() => openStreams() === base + 1);
+    await setVisible(away, false);
+    const releasedWhenHidden = await until(() => openStreams() === base);
+    hub.ws("w").reply({ kind: "session", name: "a" }, t.id, "landed while the tab was hidden");
+    await Bun.sleep(500);
+    const early = await away.$(".thread.active .comments >> text=landed while the tab was hidden");
+    await setVisible(away, true);
+    const caught = await away
+      .waitForSelector(".thread.active .comments >> text=landed while the tab was hidden", { timeout: 2000 })
+      .then(() => true)
+      .catch(() => false);
+    check(
+      "a hidden tab holds no stream, and shown again it catches up",
+      heldWhileShown && releasedWhenHidden && !early && caught,
+      JSON.stringify({ heldWhileShown, releasedWhenHidden, early: !!early, caught }),
+    );
+    await away.close();
+
+    // six tabs of one browser share six connections to the daemon: with five of them hidden,
+    // the shown one still gets its requests through
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const tabs: Page[] = [];
+    for (let i = 0; i < 6; i++) {
+      const p = await ctx.newPage();
+      tabs.push(p);
+      const loaded = await p
+        .goto(view, { timeout: 5000 })
+        .then(() => p.waitForSelector(".thread.active .composer textarea", { timeout: 5000 }))
+        .then(() => true)
+        .catch(() => false);
+      if (!loaded) break;
+      if (i < 5) {
+        await setVisible(p, false);
+        await Bun.sleep(100);
+      }
+    }
+    const posted = await tabs[tabs.length - 1]
+      .evaluate(async (id: string) => {
+        const ctl = new AbortController();
+        setTimeout(() => ctl.abort(), 3000);
+        try {
+          const res = await fetch(`/api/threads/${id}/comments`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ body: "from the sixth tab" }),
+            signal: ctl.signal,
+          });
+          return res.status;
+        } catch {
+          return -1;
+        }
+      }, t.id)
+      .catch(() => -1);
+    check("six tabs in one browser, five hidden: the shown one still posts", tabs.length === 6 && posted === 201, `${tabs.length} tab(s) loaded, POST answered ${posted}`);
+    await ctx.close();
 
     // a stream that stays open but goes quiet is replaced; one that gets the pings is kept.
     // The page runs on a fake clock; the server's own 25 s ping is stopped so only these pings count.

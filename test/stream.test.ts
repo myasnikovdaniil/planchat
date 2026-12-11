@@ -1,4 +1,4 @@
-// stream() in ui/api.ts against a fake EventSource, fake timers and a fake clock.
+// stream() in ui/api.ts against a fake EventSource, fake timers, a fake clock and a fake document.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { stream } from "../ui/api.ts";
 
@@ -35,6 +35,13 @@ let now = 0;
 let timers: { id: number; at: number; fn: () => void; every?: number }[] = [];
 let nextId = 1;
 const saved: Record<string, unknown> = {};
+const doc = { visibilityState: "visible", listeners: new Set<() => void>() };
+
+/** Hide or show the tab, as the browser does: change the state, then fire visibilitychange. */
+function setVisible(visible: boolean) {
+  doc.visibilityState = visible ? "visible" : "hidden";
+  for (const fn of [...doc.listeners]) fn();
+}
 
 /**
  * Move the clock and run every timer that comes due, in order. As in a browser, a timer that is
@@ -60,10 +67,19 @@ beforeEach(() => {
   now = 1_000_000;
   timers = [];
   FakeES.all = [];
+  doc.visibilityState = "visible";
+  doc.listeners.clear();
   const g = globalThis as any;
-  for (const k of ["EventSource", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]) saved[k] = g[k];
+  for (const k of ["EventSource", "document", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]) saved[k] = g[k];
   saved.now = Date.now;
   g.EventSource = FakeES;
+  g.document = {
+    get visibilityState() {
+      return doc.visibilityState;
+    },
+    addEventListener: (t: string, fn: () => void) => t === "visibilitychange" && doc.listeners.add(fn),
+    removeEventListener: (t: string, fn: () => void) => t === "visibilitychange" && doc.listeners.delete(fn),
+  };
   g.setTimeout = (fn: () => void, ms: number) => (timers.push({ id: nextId, at: now + ms, fn }), nextId++);
   g.setInterval = (fn: () => void, ms: number) => (timers.push({ id: nextId, at: now + ms, fn, every: ms }), nextId++);
   g.clearTimeout = g.clearInterval = (id: number) => (timers = timers.filter((t) => t.id !== id));
@@ -72,7 +88,7 @@ beforeEach(() => {
 
 afterEach(() => {
   const g = globalThis as any;
-  for (const k of ["EventSource", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]) g[k] = saved[k];
+  for (const k of ["EventSource", "document", "setTimeout", "clearTimeout", "setInterval", "clearInterval"]) g[k] = saved[k];
   Date.now = saved.now as () => number;
 });
 
@@ -197,6 +213,57 @@ describe("stream(): a page's event stream", () => {
     s.stop();
   });
 
+  test("a hidden tab closes its stream and opens none while hidden, whatever the watchdog sees", () => {
+    const s = start();
+    current().emit("hello", {});
+    setVisible(false);
+    expect(live().length).toBe(0);
+    advance(10 * 60_000);
+    expect(FakeES.all.length).toBe(1);
+    expect(live().length).toBe(0);
+    s.stop();
+  });
+
+  test("a hidden tab drops a pending reopen too", () => {
+    const s = start();
+    current().failForGood(); // a reopen is pending for 1 s
+    setVisible(false);
+    advance(60_000);
+    expect(FakeES.all.length).toBe(1);
+    s.stop();
+  });
+
+  test("shown again, the tab opens a stream at once with the backoff back at 1 s, and resyncs on its hello", () => {
+    const s = start();
+    for (let i = 0; i < 3; i++) {
+      const n = FakeES.all.length;
+      current().failForGood();
+      while (FakeES.all.length === n) advance(1_000);
+    }
+    setVisible(false);
+    setVisible(true);
+    expect(FakeES.all.length).toBe(5);
+    expect(live().length).toBe(1);
+    current().failForGood(); // refused at once, before any hello: the retry comes after 1 s, not the 8 s reached before
+    advance(1_000);
+    expect(FakeES.all.length).toBe(6);
+    current().emit("hello", {});
+    expect(s.opens()).toBe(1);
+    s.stop();
+  });
+
+  test("a page that loads hidden opens its stream only when shown", () => {
+    doc.visibilityState = "hidden";
+    const s = start();
+    advance(120_000);
+    expect(FakeES.all.length).toBe(0);
+    setVisible(true);
+    expect(FakeES.all.length).toBe(1);
+    setVisible(true); // shown again without being hidden: nothing new
+    expect(FakeES.all.length).toBe(1);
+    s.stop();
+  });
+
   test("stopping closes the stream and leaves no timer or listener behind", () => {
     const s = start();
     current().failForGood();
@@ -204,6 +271,7 @@ describe("stream(): a page's event stream", () => {
     advance(120_000);
     expect(FakeES.all.length).toBe(1);
     expect(timers.length).toBe(0);
+    expect(doc.listeners.size).toBe(0);
 
     const t = start();
     t.stop();
