@@ -116,7 +116,6 @@ export function stream(ws: string, onMsg: (m: StreamMsg) => void, onOpen: () => 
   let last = Date.now();
   let backoff = 1000;
   let retry: ReturnType<typeof setTimeout> | null = null;
-  let stopped = false;
 
   const open = () => {
     retry = null;
@@ -139,29 +138,27 @@ export function stream(ws: string, onMsg: (m: StreamMsg) => void, onOpen: () => 
       backoff = 1000;
       onOpen();
     });
-    // while CONNECTING the browser retries on its own; CLOSED means it stopped for good
-    src.addEventListener("error", () => src === es && src.readyState === EventSource.CLOSED && reopen());
+    // while CONNECTING the browser retries on its own; CLOSED means it stopped for good.
+    // A closed EventSource fires nothing, so only the current one gets here.
+    src.addEventListener("error", () => src.readyState === EventSource.CLOSED && reopen());
   };
 
+  /** Close the current stream and open a new one after the backoff; at most one reopen is pending. */
   const reopen = () => {
-    if (stopped || retry) return;
+    if (retry) return;
     es?.close();
     es = null;
     retry = setTimeout(open, backoff);
     backoff = Math.min(backoff * 2, 30_000);
   };
 
-  const checkStale = () => es && Date.now() - last > STREAM_STALE_MS && reopen();
+  const checkStale = () => Date.now() - last > STREAM_STALE_MS && reopen();
+  // a throttled background tab runs this late, but runs it as soon as the throttling stops
   const watchdog = setInterval(checkStale, 10_000);
-  // a background tab's timers are throttled: check at once when it comes back
-  const onVisible = () => document.visibilityState === "visible" && checkStale();
-  document.addEventListener("visibilitychange", onVisible);
 
   open();
   return () => {
-    stopped = true;
     clearInterval(watchdog);
-    document.removeEventListener("visibilitychange", onVisible);
     if (retry) clearTimeout(retry);
     es?.close();
   };

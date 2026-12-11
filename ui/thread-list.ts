@@ -3,8 +3,12 @@
 
 import type { ThreadView } from "../src/hub.ts";
 
-/** Put one thread into the list, unless the list already holds a newer version of it. */
-export function upsertThread(list: ThreadView[], t: ThreadView): ThreadView[] {
+/**
+ * Put one thread from a mutation answer into the list of the workspace on screen, unless the list
+ * already holds a newer version of it. An answer for another workspace leaves the list alone.
+ */
+export function upsertThread(list: ThreadView[], t: ThreadView, shown: string | undefined): ThreadView[] {
+  if (t.ws !== shown) return list;
   const i = list.findIndex((x) => x.id === t.id);
   if (i < 0) return [...list, t];
   if (list[i].seq > t.seq) return list;
@@ -14,10 +18,12 @@ export function upsertThread(list: ThreadView[], t: ThreadView): ThreadView[] {
 }
 
 /**
- * Take a fetched list without undoing what this page applied after the fetch was sent:
- * a newer local version of a thread wins, and a thread created after the server's answer stays.
+ * Take a list fetched for workspace `ws` without undoing what this page applied after the fetch was
+ * sent: a newer local version of a thread wins, and a thread created after the server's answer stays.
+ * A list that arrives after the page moved to another workspace is dropped.
  */
-export function mergeThreads(prev: ThreadView[], fresh: ThreadView[], ws: string): ThreadView[] {
+export function mergeThreads(prev: ThreadView[], fresh: ThreadView[], ws: string, shown: string | undefined): ThreadView[] {
+  if (ws !== shown) return prev;
   const local = new Map(prev.filter((t) => t.ws === ws).map((t) => [t.id, t]));
   let top = 0;
   for (const t of fresh) top = Math.max(top, t.seq);

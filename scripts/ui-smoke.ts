@@ -311,6 +311,28 @@ try {
       .catch(() => false);
     check("a stream closed by the browser is opened again", streams >= 2 && back, `${streams} stream request(s)`);
     await refused.close();
+
+    // a stream that stays open but goes quiet is replaced; one that gets the pings is kept.
+    // The page runs on a fake clock; the server's own 25 s ping is stopped so only these pings count.
+    clearInterval((server as any).keepalive);
+    const quiet = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    let opened = 0;
+    quiet.on("request", (r) => r.url().includes("/api/stream") && opened++);
+    await quiet.clock.install();
+    await quiet.goto(view);
+    await quiet.waitForSelector(".thread.active .composer textarea");
+    await Bun.sleep(300);
+    await quiet.clock.fastForward(40_000);
+    (server as any).broadcastPing();
+    await Bun.sleep(300);
+    await quiet.clock.fastForward(40_000); // 80 s open, 40 s since the ping
+    await Bun.sleep(300);
+    const kept = opened;
+    await quiet.clock.fastForward(30_000); // 70 s since the ping
+    await quiet.clock.fastForward(2_000); // the reopen waits out its backoff
+    for (let i = 0; i < 40 && opened < 2; i++) await Bun.sleep(50);
+    check("a quiet stream is replaced, one that gets pings is kept", kept === 1 && opened === 2, `${kept} stream request(s) while pinged, ${opened} after the silence`);
+    await quiet.close();
   }
 
   check("no page errors", errors.length === 0, errors.join(" | "));

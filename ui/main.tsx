@@ -498,19 +498,19 @@ function App() {
         .catch((e) => toast(errorText(e))),
     [ws],
   );
+  const wsRef = useRef(ws);
+  wsRef.current = ws;
   const loadThreads = useCallback(
     () =>
       ws &&
       api
         .threads(ws)
-        .then((fresh) => setThreads((prev) => mergeThreads(prev, fresh, ws)))
+        .then((fresh) => setThreads((prev) => mergeThreads(prev, fresh, ws, wsRef.current)))
         .catch((e) => toast(errorText(e))),
     [ws],
   );
-  const wsRef = useRef(ws);
-  wsRef.current = ws;
   // this page's own actions show up from the answer, before the stream reports them
-  useEffect(() => onThread((t) => t.ws === wsRef.current && setThreads((prev) => upsertThread(prev, t))), []);
+  useEffect(() => onThread((t) => setThreads((prev) => upsertThread(prev, t, wsRef.current))), []);
   const loadSessions = useCallback(() => api.sessions().then(setSessions).catch(() => {}), []);
   const pathRef = useRef(path);
   pathRef.current = path;
