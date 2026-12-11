@@ -577,8 +577,9 @@ function App() {
       },
     );
     const onShown = () => {
-      if (document.visibilityState !== "visible") return;
       if (fallback) clearTimeout(fallback);
+      fallback = null;
+      if (document.visibilityState !== "visible") return;
       fallback = setTimeout(() => ((fallback = null), resync(false)), 3000);
     };
     document.addEventListener("visibilitychange", onShown);

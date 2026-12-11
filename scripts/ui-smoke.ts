@@ -351,12 +351,20 @@ try {
     await nostream.waitForSelector(".thread.active .composer textarea");
     await setVisible(nostream, false);
     hub.ws("w").reply({ kind: "session", name: "a" }, t.id, "landed while the tab was hidden and the stream was out");
+    // shown and hidden again within the 3 s wait for a hello: the hidden tab does not refetch
+    let hiddenRequests = 0;
+    nostream.on("request", (r) => /\/api\/(threads|files|file|sessions)\?/.test(r.url()) && hiddenRequests++);
+    await setVisible(nostream, true);
+    await setVisible(nostream, false);
+    await Bun.sleep(3500);
+    const quietWhileHidden = hiddenRequests;
     await setVisible(nostream, true);
     const fellBack = await nostream
       .waitForSelector(".thread.active .comments >> text=landed while the tab was hidden and the stream was out", { timeout: 6000 })
       .then(() => true)
       .catch(() => false);
     check("a tab shown again catches up even when its stream cannot connect", fellBack);
+    check("a tab hidden again before that catch-up does not refetch while hidden", quietWhileHidden === 0, `${quietWhileHidden} request(s) while hidden`);
     await nostream.close();
 
     // six tabs of one browser share six connections to the daemon: with five of them hidden,
