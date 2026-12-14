@@ -154,6 +154,31 @@ describe("end to end over HTTP and WS", () => {
     writeFileSync(join(root, "plan.md"), "# Plan\n\nNew intro line.\n\nStep one: build it.\n");
     await until(() => server.hub.ws("w").thread(t.id).anchor.state === "orphaned", 4000);
   });
+
+  test("the UI stream keepalive is a named event the page can see, not an SSE comment", async () => {
+    const url = await start();
+    const sse = await fetch(`${url}/api/stream?ws=w`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    const reader = sse.body!.getReader();
+    const dec = new TextDecoder();
+    let text = "";
+    const read = (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value);
+      }
+    })();
+    try {
+      await until(() => text.includes("event: hello"));
+      (server as any).broadcastPing();
+      // whatever the keepalive looks like, wait until it has arrived after the hello
+      await until(() => text.split("\n\n").filter(Boolean).length >= 2);
+      expect(text).toContain("event: ping\ndata: {}\n\n");
+    } finally {
+      await reader.cancel();
+      await read.catch(() => {});
+    }
+  });
 });
 
 describe("planchat open: find or create the workspace of a path", () => {
@@ -350,6 +375,6 @@ describe("session scope, workspace roots, listen info", () => {
 
   test("isLoopback accepts 127.0.0.0/8 and ::1 only", () => {
     for (const a of ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"]) expect(isLoopback(a)).toBe(true);
-    for (const a of ["192.168.0.228", "10.0.0.1", "::ffff:192.168.0.1", "fe80::1", "", undefined]) expect(isLoopback(a)).toBe(false);
+    for (const a of ["192.168.1.20", "10.0.0.1", "::ffff:192.168.0.1", "fe80::1", "", undefined]) expect(isLoopback(a)).toBe(false);
   });
 });

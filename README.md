@@ -21,8 +21,10 @@ Requires [Bun](https://bun.sh) 1.2+ to build (the repo pins it as a dev dependen
 ```bash
 npm install            # or: bun install
 npm run build          # UI bundle + single binary dist/planchat
-install -m 755 dist/planchat ~/.local/bin/planchat
+mkdir -p ~/.local/bin && install -m 755 dist/planchat ~/.local/bin/planchat   # or any directory on PATH
 ```
+
+To update a running daemon, build again, install the binary the same way and restart it (`systemctl --user restart planchat` with the unit below). Reload open UI tabs afterwards: a page keeps the UI it was loaded with.
 
 ## First run
 
@@ -108,7 +110,7 @@ planchat --session plan-review open docs/plan.md docs/rollout.md
 
 A link with `session=<name>` lists only the files that session is subscribed to. The list follows the subscription live. A link without a file opens the first file of the list. "all files" next to the session name goes back to the whole workspace, and clicking a session in the sidebar narrows the list to it.
 
-Several sessions can review different files at the same time: each subscribes to its own files and the user keeps one tab per session. They all share one daemon. Do not start a second `planchat serve` on the same workspaces: each workspace keeps its log in `<root>/.planchat`, and two daemons would write the same files.
+Several sessions can review different files at the same time: each subscribes to its own files and the user keeps one tab per session. They all share one daemon. A tab in the background keeps no connection to the daemon and catches up when you switch to it. A browser opens at most six connections to one address and a visible tab keeps one of them for live updates, so more than five planchat tabs on screen at once (side-by-side windows) leave none for the page's own requests. Do not start a second `planchat serve` on the same workspaces: each workspace keeps its log in `<root>/.planchat`, and two daemons would write the same files.
 
 Inside an agent shell that is already connected (`planchat events`, `planchat mcp` or `planchat attach codex`), `planchat url` narrows the link to that session without `--session`.
 
@@ -190,7 +192,7 @@ planchat sessions | subscribe [WS] [GLOB]... | unsubscribe [WS]
 planchat list [--ws W] [--file F] [--status open|resolved|all] [--since SEQ|ISO]
 planchat get THREAD
 planchat reply THREAD BODY|-
-planchat create FILE BODY|- (--exact TEXT [--nth N] | --start N --end N [--base-hash H])
+planchat create FILE BODY|- (--exact TEXT [--nth N] | --start N --end N [--base-hash H]) [--ws W]
 planchat react TARGET KIND [--off]
 planchat claim | release | resolve | reopen THREAD
 ```
@@ -246,12 +248,15 @@ Delivery is at-least-once: the daemon keeps a cursor per session and resends eve
 ## Development
 
 ```bash
-bun test                          # unit + integration (daemon, WS, CLI processes)
-bun run scripts/ui-smoke.ts       # headless Chromium: selection → comment in both modes, live updates, session scope, mermaid
-npx tsc --noEmit -p .
+npm test                  # unit + integration (daemon, WS, CLI processes)
+npm run typecheck
+npm run smoke             # builds the UI, then headless Chromium: selection → comment in both modes,
+                          # live updates, a dead event stream, session scope, mermaid
 ```
 
-`ui-smoke.ts` uses Playwright's headless shell from `~/.cache/ms-playwright`, or the browser in `CHROMIUM`.
+The scripts run the Bun the repo pins, so Bun does not have to be on `PATH`.
+
+The smoke test uses the Chromium headless shell of the Playwright version the repo pins, or the browser in `CHROMIUM`. Install the shell once with `npx playwright-core install --only-shell chromium`. On a machine without a desktop it may miss system libraries (`libatk-1.0.so.0` and the like); `npx playwright-core install-deps chromium` installs them and asks for sudo.
 
 Layout: `src/anchor.ts` (re-anchoring), `src/offsets.ts` (raw↔CodeMirror, rendered markdown → source), `src/store.ts` (event log, recovery, snapshots), `src/router.ts` (audience, claim, delivery), `src/server.ts` (HTTP, SSE, WS, auth), `src/watch.ts`, `src/client.ts`, `src/mcp.ts`, `src/cli.ts`, `ui/` (Preact + CodeMirror 6 + unified), `src/codex.ts` (delivery into Codex), `skills/planchat-watch/`, `skills/planchat-codex/`. Phase 0 findings: `docs/phase0.md`.
 

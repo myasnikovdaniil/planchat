@@ -1,9 +1,11 @@
 import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { api, ApiError, stream, type FileContent, type FileList, type Me, type SessionInfo, type ThreadView } from "./api.ts";
+import { api, ApiError, onThread, stream, type FileContent, type FileList, type Me, type SessionInfo, type ThreadView } from "./api.ts";
 import type { DocView, Selection } from "./doc-view.ts";
 import { SourceView } from "./source-view.ts";
 import { RenderedView } from "./rendered-view.ts";
+import { answerOrder } from "./answer-order.ts";
+import { mergeThreads, upsertThread } from "./thread-list.ts";
 import { Avatar, Composer, errorText, ThreadItem, type Intent } from "./threads.tsx";
 import {
   IconBot,
@@ -487,29 +489,49 @@ function App() {
       .catch((e) => toast(errorText(e)));
   }, []);
 
-  const loadFiles = useCallback(
-    () =>
-      ws &&
+  const wsRef = useRef(ws);
+  wsRef.current = ws;
+  // answers older than one already applied are stale (see answer-order.ts)
+  const order = useRef({ files: answerOrder(), threads: answerOrder(), file: answerOrder() }).current;
+  const loadFiles = useCallback(() => {
+    if (!ws) return;
+    const n = order.files.next();
+    api
+      .files(ws, scopeRef.current)
+      // a slow answer for a workspace or scope the user already left must not overwrite the current list
+      .then((f) => f.ws === wsRef.current && f.scope?.session === scopeRef.current && order.files.take(n) && setFiles(f))
+      .catch((e) => toast(errorText(e)));
+  }, [ws]);
+  const loadThreads = useCallback(
+    (replace = false) => {
+      if (!ws) return;
+      const n = order.threads.next();
       api
-        .files(ws, scopeRef.current)
-        // a slow answer for a scope the user already left must not overwrite the current list
-        .then((f) => f.scope?.session === scopeRef.current && setFiles(f))
-        .catch((e) => toast(errorText(e))),
+        .threads(ws)
+        .then((fresh) => order.threads.take(n) && setThreads((prev) => mergeThreads(prev, fresh, ws, wsRef.current, replace)))
+        .catch((e) => toast(errorText(e)));
+    },
     [ws],
   );
-  const loadThreads = useCallback(() => ws && api.threads(ws).then(setThreads).catch((e) => toast(errorText(e))), [ws]);
+  // this page's own actions show up from the answer, before the stream reports them
+  useEffect(() => onThread((t) => setThreads((prev) => upsertThread(prev, t, wsRef.current))), []);
   const loadSessions = useCallback(() => api.sessions().then(setSessions).catch(() => {}), []);
   const pathRef = useRef(path);
   pathRef.current = path;
   const loadFile = useCallback(() => {
     const p = pathRef.current;
     if (!ws || !p) return;
+    // an answer for a file or workspace no longer on screen, or older than one already applied,
+    // success or error, changes nothing
+    const n = order.file.next();
+    const current = () => ws === wsRef.current && p === pathRef.current && order.file.take(n);
     api
       .file(ws, p)
       .then((f) => {
-        if (f.path === pathRef.current) setFile((old) => (old && old.path === f.path && old.hash === f.hash ? old : f));
+        if (current()) setFile((old) => (old && old.path === f.path && old.hash === f.hash ? old : f));
       })
       .catch((e) => {
+        if (!current()) return;
         toast(errorText(e));
         setFile(null);
       });
@@ -525,6 +547,16 @@ function App() {
       if (timer) clearTimeout(timer);
       timer = setTimeout(fn, 40);
     };
+    const resync = (replace: boolean) => {
+      loadThreads(replace);
+      loadFiles();
+      loadSessions();
+      loadFile();
+    };
+    // a hidden tab stays quiet: its stream is closed, and the hello of the next one, when the tab
+    // is shown again, brings everything it missed. If no hello comes (the stream cannot connect
+    // while plain requests can), the tab catches up without it.
+    let fallback: ReturnType<typeof setTimeout> | null = null;
     const close = stream(
       ws,
       (m) => {
@@ -538,16 +570,25 @@ function App() {
         }
       },
       () => {
-        loadThreads();
-        loadFiles();
-        loadSessions();
-        loadFile();
+        if (fallback) clearTimeout(fallback);
+        fallback = null;
+        // a (re)connected stream: the daemon may have restarted on another log, so its list wins
+        resync(true);
       },
     );
-    const tick = setInterval(() => (loadThreads(), loadSessions()), 30_000);
+    const onShown = () => {
+      if (fallback) clearTimeout(fallback);
+      fallback = null;
+      if (document.visibilityState !== "visible") return;
+      fallback = setTimeout(() => ((fallback = null), resync(false)), 3000);
+    };
+    document.addEventListener("visibilitychange", onShown);
+    const tick = setInterval(() => document.visibilityState !== "hidden" && (loadThreads(), loadSessions()), 30_000);
     return () => {
       close();
       clearInterval(tick);
+      if (fallback) clearTimeout(fallback);
+      document.removeEventListener("visibilitychange", onShown);
     };
   }, [ws]);
 
